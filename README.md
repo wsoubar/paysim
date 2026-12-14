@@ -1,0 +1,18 @@
+# pag — laboratório de arquitetura de pagamentos
+
+Projeto de estudo com uma API de pagamentos em monólito modular
+(`payments-api`) e um simulador de PSP separado (`psp-simulator`).
+
+- Comece por [`AGENTS.md`](AGENTS.md) para visão geral, convenções e comandos.
+- Arquitetura: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- Domínio e estados: [`docs/DOMAIN.md`](docs/DOMAIN.md)
+- Cenários do simulador: [`docs/SIMULATOR.md`](docs/SIMULATOR.md)
+- Fases e critérios de aceite: [`docs/PHASES.md`](docs/PHASES.md)
+- Decisões registradas: [`docs/adr/`](docs/adr/README.md)
+
+```bash
+cp .env.example .env
+make up     # sobe postgres, payments-api e psp-simulator
+make test   # testes dos dois projetos (requer Docker)
+make down
+```

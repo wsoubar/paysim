@@ -1,0 +1,160 @@
+# AGENTS.md — Guia para agentes e desenvolvedores
+
+## Visão do projeto
+
+Projeto de **estudo** de arquitetura de pagamentos. Temos dois deployables:
+
+- **`payments-api`**: API de pagamentos em monólito modular (módulos `payments`,
+  `merchants`, `ledger`, `refunds`, `webhooks`, `shared`).
+- **`psp-simulator`**: simulador do provedor externo (PSP), separado para
+  permitir injeção de falhas, latência e webhooks sem contaminar a API.
+
+A borda é síncrona (REST). A partir da Fase 3, a comunicação interna será
+assíncrona por eventos com transactional outbox. O objetivo é estudar
+idempotência, máquina de estados, eventos, webhooks, ledger de dupla entrada,
+resiliência e observabilidade — não construir um produto real.
+
+**Regra de segurança inegociável:** nunca armazenar, logar ou trafegar número
+de cartão, CVV ou dados sensíveis reais. Usamos apenas tokens simulados no
+formato `tok_xxx`.
+
+## Stack
+
+| Camada | Tecnologia |
+| --- | --- |
+| Linguagem | Java 25 |
+| Framework | Spring Boot 4.2.0 (Spring Framework 7) |
+| Build | Maven 3.9+ |
+| Banco | PostgreSQL 18 |
+| Migrações | Flyway 12 |
+| Testes | JUnit 6, AssertJ, Testcontainers 2.x |
+| Containers | Docker + Docker Compose (profile `core`) |
+| CI | GitHub Actions |
+| Futuro | Redis, RabbitMQ ou Redpanda, Resilience4j, OpenTelemetry, Prometheus, Grafana, k6 |
+
+## Estrutura do repositório
+
+```text
+.
+├── payments-api/          # monólito modular (API de pagamentos)
+├── psp-simulator/         # simulador do PSP externo
+├── docs/
+│   ├── ARCHITECTURE.md
+│   ├── DOMAIN.md
+│   ├── PHASES.md
+│   ├── SIMULATOR.md
+│   └── adr/
+├── docker-compose.yml
+├── Makefile
+├── .env.example
+└── AGENTS.md
+```
+
+## Como subir
+
+Pré-requisitos: JDK 25, Maven 3.9+, Docker com Compose e daemon ativo.
+
+```bash
+cp .env.example .env   # opcional: o Makefile faz isso no `make up`
+make up                # docker compose --profile core up -d --build --wait
+```
+
+Serviços e health checks:
+
+| Serviço | URL |
+| --- | --- |
+| `payments-api` | http://localhost:8080/actuator/health |
+| `psp-simulator` | http://localhost:8081/health |
+| PostgreSQL | localhost:5432 |
+
+Outros atalhos: `make logs`, `make ps`, `make down`, `make build`, `make clean`.
+O profile `core` é obrigatório: `docker compose --profile core up`.
+
+## Como testar
+
+```bash
+make test
+```
+
+Equivale a rodar `mvn -B verify` em `payments-api/` e `psp-simulator/`. O teste
+de integração sobe PostgreSQL 18 via Testcontainers, portanto **o daemon do
+Docker precisa estar ativo**. Não usamos H2 nem banco em memória para simular
+PostgreSQL.
+
+**Nunca pule testes.** Não remova, desabilite ou ignore testes para fazer o
+build passar. Se um teste não puder rodar no ambiente, pare e reporte.
+
+## Convenções de código
+
+- Java 25; use `record` para value objects/DTOs imutáveis, `final` por padrão e
+  injeção por construtor (nunca field injection).
+- Base package `com.paysim`. Código organizado **por módulo de negócio**, não
+  por camada técnica global.
+- Cada pacote de módulo tem um `package-info.java` que documenta sua
+  responsabilidade e suas regras de dependência.
+- Dinheiro sempre em **centavos** (`long`), nunca `double`/`float`. Moeda padrão
+  `BRL`.
+- Datas e horas em UTC (`Instant`); persistência com `timestamptz`.
+- Identificadores como `UUID`.
+- Erros HTTP seguem RFC 9457 (Problem Details) a partir da Fase 1.
+- `Idempotency-Key` é obrigatório na criação de pagamentos a partir da Fase 1.
+- Schema somente via migrações Flyway `V<N>__descricao.sql`. Nunca edite uma
+  migração já aplicada; nunca use `ddl-auto`.
+- Tabelas usam prefixo do módulo dono: `merchant_`, `payment_`, `refund_`,
+  `ledger_`, `webhook_`, `outbox_`, `idempotency_`.
+- Testes de domínio são unitários; integrações usam Testcontainers/PostgreSQL.
+  Nomes terminam em `*Test`. Use AssertJ.
+- Logs estruturados e sem segredos, PII ou dados de cartão.
+
+### Regras de dependência entre módulos
+
+| Módulo | Pode depender de | Observações |
+| --- | --- | --- |
+| `shared` | nada | Tipos estáveis, sem regra de negócio de um módulo |
+| `merchants` | `shared` | Fonte de verdade do comerciante |
+| `payments` | `shared`, serviços públicos de `merchants` | Não acessa repositórios de `ledger`, `refunds` ou `webhooks` |
+| `refunds` | `shared`, serviços públicos de `payments` | Escrituração contábil é responsabilidade do `ledger` |
+| `ledger` | `shared` | Append-only; não conhece HTTP nem pagamentos |
+| `webhooks` | `shared` | Consome eventos; não acessa repositórios de pagamentos |
+
+Regras práticas:
+
+- Nunca injete o repositório de um módulo em outro módulo.
+- Integração síncrona entre módulos ocorre por serviços públicos de aplicação;
+  assíncrona, por eventos de domínio (a partir da Fase 3).
+- Não faça joins SQL entre tabelas de módulos diferentes.
+- Detalhes completos em [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+## Regras de processo
+
+1. **Fases:** siga [`docs/PHASES.md`](docs/PHASES.md). **Não avance de fase sem
+   cumprir todos os critérios de aceite da fase atual.** Não antecipe
+   funcionalidades de fases futuras.
+2. **ADRs:** **toda decisão relevante vira ADR em `docs/adr/`** (arquitetura,
+   stack, persistência, consistência, segurança, contratos etc.). Use o formato
+   de `docs/adr/README.md`. ADRs aceitas não são reescritas: uma nova ADR
+   substitui a anterior.
+3. **Commits:** commits pequenos, com uma única intenção e mensagem clara no
+   padrão Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `test:`,
+   `ci:`). Testes relacionados entram no mesmo commit da mudança.
+4. **Testes:** **nunca pule testes**. Todo comportamento novo ou corrigido deve
+   vir acompanhado de teste que falharia sem a mudança.
+5. **Documentação:** mudou comportamento ou decisão, atualize a documentação
+   correspondente no mesmo commit.
+
+## Definição de pronto (por mudança)
+
+- [ ] Código compila em Java 25 com `mvn -B verify`.
+- [ ] Testes novos/alterados passam localmente (incluindo Testcontainers).
+- [ ] Regras de dependência entre módulos respeitadas.
+- [ ] Sem dados de cartão reais; apenas tokens `tok_...`.
+- [ ] Documentação e ADR atualizados quando aplicável.
+- [ ] Nenhum segredo ou `.env` versionado.
+
+## Links
+
+- [Arquitetura](docs/ARCHITECTURE.md)
+- [Domínio](docs/DOMAIN.md)
+- [Simulador do PSP](docs/SIMULATOR.md)
+- [Fases e critérios de aceite](docs/PHASES.md)
+- [ADRs](docs/adr/README.md)
