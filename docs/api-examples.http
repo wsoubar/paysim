@@ -81,33 +81,35 @@ Authorization: Bearer {{merchantKey}}
 GET {{baseUrl}}/v1/payments?status=PENDING&from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z&page=0&size=20
 Authorization: Bearer {{merchantKey}}
 
-### 8. Simular transição (admin, temporário na Fase 1)
-POST {{baseUrl}}/v1/admin/payments/{{paymentId}}/transitions
-Authorization: Bearer {{adminKey}}
-Content-Type: application/json
+### 8. Capturar pagamento autorizado
+POST {{baseUrl}}/v1/payments/{{paymentId}}/capture
+Authorization: Bearer {{merchantKey}}
+Idempotency-Key: capture-{{idempotencyKey}}
 
-{
-  "status": "AUTHORIZED",
-  "reason": "simulated approval"
-}
-
-### 9. Consultar após a transição
+### 9. Consultar após a captura
 GET {{baseUrl}}/v1/payments/{{paymentId}}
 Authorization: Bearer {{merchantKey}}
 
-### 10. Transição inválida (deve retornar 409 invalid_transition)
-POST {{baseUrl}}/v1/admin/payments/{{paymentId}}/transitions
-Authorization: Bearer {{adminKey}}
+### 10. Cancelar pagamento (se ainda AUTHORIZED)
+POST {{baseUrl}}/v1/payments/{{paymentId}}/cancel
+Authorization: Bearer {{merchantKey}}
+Idempotency-Key: cancel-{{idempotencyKey}}
 Content-Type: application/json
 
 {
-  "status": "SETTLED",
-  "reason": "skip capture"
+  "reason": "customer requested"
 }
 
-### 11. Swagger UI e OpenAPI
+### 11. Conciliar pagamento com resultado desconhecido (admin)
+POST {{baseUrl}}/v1/admin/payments/{{paymentId}}/reconcile
+Authorization: Bearer {{adminKey}}
+Content-Type: application/json
+
+{}
+
+### 12. Swagger UI e OpenAPI
 GET {{baseUrl}}/swagger-ui.html
 GET {{baseUrl}}/v3/api-docs
 
-### 12. Health
+### 13. Health
 GET {{baseUrl}}/actuator/health

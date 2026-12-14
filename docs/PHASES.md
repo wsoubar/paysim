@@ -10,7 +10,7 @@ Legenda: ✅ concluída · 🚧 em andamento · ⬜ não iniciada
 | --- | --- | --- |
 | 0 | Fundação | ✅ |
 | 1 | Núcleo síncrono | ✅ |
-| 2 | Simulador de PSP + resiliência | ⬜ |
+| 2 | Simulador de PSP + resiliência | ✅ |
 | 3 | Eventos, outbox e webhooks | ⬜ |
 | 4 | Ledger, refunds e conciliação | ⬜ |
 | 5 | PIX e boleto | ⬜ |
@@ -134,13 +134,14 @@ falhas: timeout, erro 500, lentidão e respostas ambíguas.
 
 ### Critérios de aceite
 
-- [ ] Cenários aprovado, negado, timeout e erro 500 funcionam de ponta a ponta.
-- [ ] Timeout/500 não deixam o pagamento em estado inconsistente; o resultado
-      é `FAILED` somente após esgotar as tentativas previstas.
-- [ ] Retries não duplicam cobranças.
-- [ ] Circuit breaker abre e fecha conforme configuração, com teste.
-- [ ] `docker compose --profile core up` mantém os três serviços saudáveis.
-- [ ] Testes verdes; decisões relevantes em ADR.
+- [x] Cenários aprovado, negado, timeout e erro 500 funcionam de ponta a ponta.
+- [x] Resultados desconhecidos (timeout/5xx esgotados) **não** vão para `FAILED`;
+  permanecem `PENDING` (criação) ou `AUTHORIZED` (captura/cancelamento) com `last_psp_error`,
+  conciliável pelo admin via `POST /v1/admin/payments/{id}/reconcile`.
+- [x] Retries não duplicam cobranças (chave estável `auth-{paymentId}`).
+- [x] Circuit breaker abre e fecha conforme configuração, com teste.
+- [x] `docker compose --profile core up` mantém os três serviços saudáveis.
+- [x] Testes verdes; decisões relevantes em ADR (0009, 0010).
 
 ### Fora de escopo
 

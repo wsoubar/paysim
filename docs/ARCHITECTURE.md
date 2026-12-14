@@ -168,3 +168,5 @@ testes de concorrência — ainda **sem** PSP, eventos, webhooks ou ledger.
 - [ADR-0006 — Máquina de estados, histórico e lock otimista](adr/0006-maquina-de-estados-e-historico.md)
 - [ADR-0007 — Autenticação por API key de comerciante e bootstrap admin](adr/0007-autenticacao-por-api-key.md)
 - [ADR-0008 — Integridade referencial sem FK entre módulos](adr/0008-integridade-sem-fk-entre-modulos.md)
+- [ADR-0009 — Porta e adaptador HTTP do PSP (anti-corruption)](adr/0009-porta-e-adaptador-do-psp.md)
+- [ADR-0010 — Política de resiliência das chamadas ao PSP](adr/0010-politica-de-resiliencia-do-psp.md)
