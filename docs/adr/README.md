@@ -11,6 +11,11 @@ e referencia o número antigo.
 | [0001](0001-monolito-modular-e-simulador-separado.md) | Monólito modular e simulador de PSP separado | Aceita |
 | [0002](0002-stack-e-versoes.md) | Stack e versões da fundação | Aceita |
 | [0003](0003-propriedade-de-dados-e-dependencias.md) | Propriedade de dados e dependências entre módulos | Aceita |
+| [0004](0004-dinheiro-em-centavos.md) | Dinheiro em centavos e limite de valor | Aceita |
+| [0005](0005-idempotencia-da-criacao.md) | Idempotência da criação de pagamentos | Aceita |
+| [0006](0006-maquina-de-estados-e-historico.md) | Máquina de estados, histórico e lock otimista | Aceita |
+| [0007](0007-autenticacao-por-api-key.md) | Autenticação por API key de comerciante e bootstrap admin | Aceita |
+| [0008](0008-integridade-sem-fk-entre-modulos.md) | Integridade referencial sem FK entre módulos | Aceita |
 
 ## Formato
 

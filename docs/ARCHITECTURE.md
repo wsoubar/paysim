@@ -50,8 +50,8 @@ permite estudar consistência eventual sem impor o custo de microserviços.
 
 | Módulo | Responsabilidade | Dados que possui | Depende de |
 | --- | --- | --- | --- |
-| `payments` | Ciclo de vida do pagamento, máquina de estados, idempotência, orquestração do PSP | `payment_*`, `idempotency_*` | `shared`, serviços públicos de `merchants` |
-| `merchants` | Comerciantes, credenciais e configurações comerciais | `merchant_*` | `shared` |
+| `payments` | Ciclo de vida do pagamento, máquina de estados, idempotência, orquestração do PSP | `payment`, `payment_status_history`, `payment_idempotency_key` | `shared`, serviços públicos de `merchants` |
+| `merchants` | Comerciantes, credenciais e configurações comerciais | `merchant` | `shared` |
 | `refunds` | Estornos totais/parciais e validação de limites | `refund_*` | `shared`, serviços públicos de `payments` |
 | `ledger` | Lançamentos contábeis de dupla entrada, append-only | `ledger_*` | `shared` |
 | `webhooks` | Assinaturas e entregas de webhooks, com retentativas | `webhook_*` | `shared` |
@@ -86,7 +86,9 @@ que o publica.
 
 - A API expõe REST/JSON para o cliente.
 - A criação de pagamento exige `Idempotency-Key` a partir da Fase 1.
-- Erros seguem RFC 9457 (Problem Details) a partir da Fase 1.
+- Erros seguem RFC 9457 (Problem Details) com um código estável em `code`.
+- O comerciante autentica com `Authorization: Bearer <api_key>`; o
+  `merchant_id` vem do principal, nunca do body.
 - Chamadas ao PSP têm timeout explícito e nunca ficam penduradas
   indefinidamente (Fase 2).
 
@@ -110,12 +112,19 @@ que o publica.
 ## Persistência
 
 - Um único banco PostgreSQL, schema `public`, com **prefixo de tabela por
-  módulo** (ADR-0003).
-- Migrações Flyway em um único stream (`V<N>__descricao.sql`), com o nome do
-  módulo no nome do arquivo para deixar a propriedade explícita.
-- `BIGINT` para dinheiro em centavos; `timestamptz` para tempo; `UUID` para IDs.
+  módulo** (ADR-0003): `merchant`, `payment`, `payment_status_history` e
+  `payment_idempotency_key`.
+- Migrações Flyway em um único stream (`V<N>__descricao.sql`). A V1 é apenas
+  baseline; as tabelas de domínio começam na V2.
+- `BIGINT` para dinheiro em centavos (ADR-0004); `timestamptz` para tempo;
+  `UUID` para IDs; `jsonb` para `payment.metadata`.
 - Sem `ddl-auto`; o schema é sempre reproduzível a partir das migrações.
-- A Fase 0 cria apenas a migração baseline, sem tabelas de domínio.
+- Não há FK entre tabelas de módulos diferentes: `payment.merchant_id` é uma
+  referência lógica com índice, preservando a independência física (ADR-0008).
+- A criação idempotente usa constraint única no banco e transação local
+  (ADR-0005).
+- O estado do pagamento usa lock otimista (`version`) e histórico append-only
+  (ADR-0006).
 
 ## Topologia local
 
@@ -138,18 +147,24 @@ podem adicionar Redis, broker e stack de observabilidade sem alterar o `core`.
 | **Consistência** | Transação local + outbox; consumidores idempotentes |
 | **Resiliência** | Timeouts, retries seguros e circuit breaker com Resilience4j |
 | **Integridade financeira** | Máquina de estados + ledger de dupla entrada + conciliação |
-| **Segurança** | Sem PAN/CVV, tokens simulados, auth e rate limit na Fase 7 |
+| **Segurança** | Sem PAN/CVV, tokens simulados, API key com hash na Fase 1; rate limit/auditoria na Fase 7 |
 | **Observabilidade** | Logs estruturados, métricas, traces OTel, dashboards |
 
 ## Evolução
 
-As fases e seus critérios de aceite estão em
-[`PHASES.md`](PHASES.md). A fundação (Fase 0) entrega apenas a estrutura, o
-banco conectado, Flyway, health checks, testes e documentação. Nenhuma regra de
-pagamento é implementada antes da Fase 1.
+As fases e seus critérios de aceite estão em [`PHASES.md`](PHASES.md). A Fase
+0 entregou a estrutura, o banco conectado, Flyway, health checks, testes e
+documentação. A Fase 1 implementou o núcleo síncrono: comerciantes, autenticação
+básica, pagamentos, máquina de estados, histórico, idempotência, OpenAPI e
+testes de concorrência — ainda **sem** PSP, eventos, webhooks ou ledger.
 
 ## Decisões registradas
 
 - [ADR-0001 — Monólito modular e simulador de PSP separado](adr/0001-monolito-modular-e-simulador-separado.md)
 - [ADR-0002 — Stack e versões da fundação](adr/0002-stack-e-versoes.md)
 - [ADR-0003 — Propriedade de dados e dependências entre módulos](adr/0003-propriedade-de-dados-e-dependencias.md)
+- [ADR-0004 — Dinheiro em centavos e limite de valor](adr/0004-dinheiro-em-centavos.md)
+- [ADR-0005 — Idempotência da criação de pagamentos](adr/0005-idempotencia-da-criacao.md)
+- [ADR-0006 — Máquina de estados, histórico e lock otimista](adr/0006-maquina-de-estados-e-historico.md)
+- [ADR-0007 — Autenticação por API key de comerciante e bootstrap admin](adr/0007-autenticacao-por-api-key.md)
+- [ADR-0008 — Integridade referencial sem FK entre módulos](adr/0008-integridade-sem-fk-entre-modulos.md)

@@ -1,0 +1,113 @@
+### Variáveis
+@baseUrl = http://localhost:8080
+@adminKey = dev-admin-key-change-me
+
+### 1. Criar comerciante (admin)
+POST {{baseUrl}}/v1/admin/merchants
+Authorization: Bearer {{adminKey}}
+Content-Type: application/json
+
+{
+  "name": "Loja de exemplo"
+}
+
+### Copie o api_key da resposta acima para a variável abaixo.
+@merchantKey = sk_sim_substituaPelaChaveCriada
+@idempotencyKey = 550e8400-e29b-41d4-a716-446655440000
+
+### 2. Criar pagamento PENDING
+POST {{baseUrl}}/v1/payments
+Authorization: Bearer {{merchantKey}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{
+  "amount_cents": 12990,
+  "currency": "BRL",
+  "method": "CARD",
+  "payment_token": "tok_sim_abc123",
+  "description": "Pedido 1234",
+  "metadata": {
+    "order_id": "1234"
+  }
+}
+
+### 3. Repetir a mesma requisição (deve retornar Idempotent-Replayed: true)
+POST {{baseUrl}}/v1/payments
+Authorization: Bearer {{merchantKey}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{
+  "amount_cents": 12990,
+  "currency": "BRL",
+  "method": "CARD",
+  "payment_token": "tok_sim_abc123",
+  "description": "Pedido 1234",
+  "metadata": {
+    "order_id": "1234"
+  }
+}
+
+### 4. Mesma chave com corpo diferente (deve retornar 422 idempotency_conflict)
+POST {{baseUrl}}/v1/payments
+Authorization: Bearer {{merchantKey}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{
+  "amount_cents": 9990,
+  "currency": "BRL",
+  "method": "CARD",
+  "payment_token": "tok_sim_abc123",
+  "description": "Pedido 1234",
+  "metadata": {
+    "order_id": "1234"
+  }
+}
+
+### Copie o id do pagamento criado para a variável abaixo.
+@paymentId = 00000000-0000-0000-0000-000000000000
+
+### 5. Consultar pagamento
+GET {{baseUrl}}/v1/payments/{{paymentId}}
+Authorization: Bearer {{merchantKey}}
+
+### 6. Listar pagamentos (paginado)
+GET {{baseUrl}}/v1/payments?page=0&size=20
+Authorization: Bearer {{merchantKey}}
+
+### 7. Filtrar por status e intervalo
+GET {{baseUrl}}/v1/payments?status=PENDING&from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z&page=0&size=20
+Authorization: Bearer {{merchantKey}}
+
+### 8. Simular transição (admin, temporário na Fase 1)
+POST {{baseUrl}}/v1/admin/payments/{{paymentId}}/transitions
+Authorization: Bearer {{adminKey}}
+Content-Type: application/json
+
+{
+  "status": "AUTHORIZED",
+  "reason": "simulated approval"
+}
+
+### 9. Consultar após a transição
+GET {{baseUrl}}/v1/payments/{{paymentId}}
+Authorization: Bearer {{merchantKey}}
+
+### 10. Transição inválida (deve retornar 409 invalid_transition)
+POST {{baseUrl}}/v1/admin/payments/{{paymentId}}/transitions
+Authorization: Bearer {{adminKey}}
+Content-Type: application/json
+
+{
+  "status": "SETTLED",
+  "reason": "skip capture"
+}
+
+### 11. Swagger UI e OpenAPI
+GET {{baseUrl}}/swagger-ui.html
+GET {{baseUrl}}/v3/api-docs
+
+### 12. Health
+GET {{baseUrl}}/actuator/health

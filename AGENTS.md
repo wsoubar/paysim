@@ -26,7 +26,9 @@ formato `tok_xxx`.
 | Framework | Spring Boot 4.2.0 (Spring Framework 7) |
 | Build | Maven 3.9+ |
 | Banco | PostgreSQL 18 |
+| Persistência | Spring Data JPA / Hibernate 7 + JdbcTemplate para idempotência |
 | Migrações | Flyway 12 |
+| API docs | springdoc-openapi 3.3.0 (Swagger UI) |
 | Testes | JUnit 6, AssertJ, Testcontainers 2.x |
 | Containers | Docker + Docker Compose (profile `core`) |
 | CI | GitHub Actions |
@@ -97,11 +99,16 @@ build passar. Se um teste não puder rodar no ambiente, pare e reporte.
 - Datas e horas em UTC (`Instant`); persistência com `timestamptz`.
 - Identificadores como `UUID`.
 - Erros HTTP seguem RFC 9457 (Problem Details) a partir da Fase 1.
-- `Idempotency-Key` é obrigatório na criação de pagamentos a partir da Fase 1.
+- `Idempotency-Key` é obrigatório na criação de pagamentos a partir da Fase 1;
+  mesma chave + corpo diferente é `422 idempotency_conflict`.
+- Autenticação da Fase 1: `Authorization: Bearer <api_key>` nas rotas de
+  pagamento e chave de admin em `/v1/admin/**`. O `merchant_id` vem do
+  principal autenticado, nunca do corpo.
 - Schema somente via migrações Flyway `V<N>__descricao.sql`. Nunca edite uma
   migração já aplicada; nunca use `ddl-auto`.
-- Tabelas usam prefixo do módulo dono: `merchant_`, `payment_`, `refund_`,
-  `ledger_`, `webhook_`, `outbox_`, `idempotency_`.
+- Tabelas usam prefixo do módulo dono: `merchant`, `payment`
+  (`payment_status_history`, `payment_idempotency_key`), `refund_`, `ledger_`,
+  `webhook_`, `outbox_`.
 - Testes de domínio são unitários; integrações usam Testcontainers/PostgreSQL.
   Nomes terminam em `*Test`. Use AssertJ.
 - Logs estruturados e sem segredos, PII ou dados de cartão.
@@ -123,6 +130,10 @@ Regras práticas:
 - Integração síncrona entre módulos ocorre por serviços públicos de aplicação;
   assíncrona, por eventos de domínio (a partir da Fase 3).
 - Não faça joins SQL entre tabelas de módulos diferentes.
+- Referências entre módulos são lógicas, sem FK física (ex.:
+  `payment.merchant_id`), preservando a independência de schema (ADR-0008).
+- Idempotência é garantida pelo banco (constraint única + transação), nunca por
+  `synchronized`.
 - Detalhes completos em [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Regras de processo

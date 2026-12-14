@@ -9,7 +9,7 @@ Legenda: ✅ concluída · 🚧 em andamento · ⬜ não iniciada
 | Fase | Tema | Status |
 | --- | --- | --- |
 | 0 | Fundação | ✅ |
-| 1 | Núcleo síncrono | ⬜ |
+| 1 | Núcleo síncrono | ✅ |
 | 2 | Simulador de PSP + resiliência | ⬜ |
 | 3 | Eventos, outbox e webhooks | ⬜ |
 | 4 | Ledger, refunds e conciliação | ⬜ |
@@ -72,31 +72,45 @@ idempotência e máquina de estados, usando um PSP fake em processo (sem rede).
 
 ### Entregáveis
 
-- `POST /payments` com `Idempotency-Key` obrigatório.
-- `GET /payments/{id}`.
-- Comandos de captura e cancelamento (quando aplicável ao estado).
-- Máquina de estados com as transições de `PENDING` e `AUTHORIZED`.
-- Persistência PostgreSQL via Flyway (`payment_*`, `idempotency_*`).
-- Tratamento de erros RFC 9457.
-- Validação de entrada e testes de domínio/integração.
-- Documentação do contrato HTTP e ADRs de idempotência/estados, se necessário.
+- `POST /v1/admin/merchants` protegido por chave de admin, devolvendo a API key
+  do comerciante uma única vez.
+- Autenticação `Authorization: Bearer <api_key>` nas rotas de pagamento, com
+  isolamento por comerciante.
+- `POST /v1/payments` com `Idempotency-Key` obrigatório.
+- `GET /v1/payments/{id}`.
+- `GET /v1/payments?status=&from=&to=&page=&size=` paginado e escopado.
+- Endpoint temporário `POST /v1/admin/payments/{id}/transitions`, protegido
+  pela chave de admin, para simular o PSP na Fase 1.
+- Máquina de estados no domínio com histórico append-only.
+- Persistência PostgreSQL via Flyway (`merchant`, `payment`,
+  `payment_status_history`, `payment_idempotency_key`).
+- Tratamento de erros RFC 9457 com códigos estáveis.
+- Validação de entrada e testes de domínio/integração, incluindo concorrência.
+- OpenAPI/Swagger, contrato HTTP e ADRs.
+- Autenticação básica antecipada da Fase 7; a Fase 7 permanece com o
+  endurecimento (rate limit, auditoria, rotação de segredos etc.).
 
 ### Critérios de aceite
 
-- [ ] Mesma `Idempotency-Key` + mesmo payload retorna a mesma resposta e cria
-      apenas um pagamento; payload diferente retorna `409`.
-- [ ] Requisições concorrentes com a mesma chave criam apenas um pagamento
+- [x] Mesma `Idempotency-Key` + mesmo payload retorna a mesma resposta e cria
+      apenas um pagamento; payload diferente retorna `422
+      idempotency_conflict`.
+- [x] Requisições concorrentes com a mesma chave criam apenas um pagamento
       (garantia no banco).
-- [ ] Transições inválidas retornam `409` e não alteram o estado.
-- [ ] Valores inválidos (zero, negativo, moeda não suportada) são rejeitados.
-- [ ] Nenhum dado de cartão é persistido/logado; apenas `tok_...`.
-- [ ] Testes unitários e de integração verdes.
-- [ ] Contrato e decisões documentados.
+- [x] Transições inválidas retornam `409` e não alteram o estado.
+- [x] Valores inválidos (zero, negativo, acima do máximo, moeda não suportada)
+      são rejeitados.
+- [x] Um comerciante não acessa pagamentos de outro.
+- [x] Nenhum dado de cartão é persistido/logado; apenas `tok_...`.
+- [x] Testes unitários e de integração verdes, incluindo rollback da reserva
+      idempotente e corrida de chave expirada.
+- [x] `/v3/api-docs` e `/swagger-ui.html` funcionam com Spring Boot 4.2.
+- [x] Contrato e decisões documentados (API.md e ADRs 0004–0008).
 
 ### Fora de escopo
 
 Chamadas HTTP reais ao PSP, retries, circuit breaker, eventos, webhooks,
-ledger, refunds, PIX/boleto.
+ledger, refunds, PIX/boleto, rate limiting e auditoria de produção.
 
 ---
 
@@ -248,7 +262,8 @@ Reduzir a superfície de risco e aproximar o projeto de práticas de produção.
 
 ### Entregáveis
 
-- Autenticação e autorização por comerciante.
+- Endurecimento da autenticação e autorização por comerciante (a base por API
+  key já existe desde a Fase 1).
 - Rate limiting.
 - Auditoria de operações sensíveis.
 - Gestão de segredos e rotação.

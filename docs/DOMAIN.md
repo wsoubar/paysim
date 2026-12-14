@@ -2,7 +2,9 @@
 
 Este documento é um **esboço vivo** do domínio. Ele descreve a linguagem
 ubíqua, as entidades principais e a máquina de estados do pagamento. O schema
-físico entra nas fases seguintes, sempre via Flyway.
+físico entra sempre via Flyway; as tabelas da Fase 1 estão nas migrações V2–V4
+(`merchant`, `payment`, `payment_status_history` e
+`payment_idempotency_key`).
 
 ## Linguagem ubíqua
 
@@ -25,22 +27,50 @@ físico entra nas fases seguintes, sempre via Flyway.
 
 - `id` (UUID)
 - `name`
-- `status` (ex.: `ACTIVE`, `SUSPENDED`)
-- `created_at`, `updated_at`
+- `api_key_hash` (SHA-256; a chave em texto puro nunca é persistida)
+- `active` (desativação invalida o acesso; o comerciante não é removido)
+- `created_at`
 
 ### Payment
 
 - `id` (UUID)
-- `merchant_id`
-- `amount_cents` (`BIGINT`, > 0)
+- `merchant_id` (referência lógica, sem FK entre módulos)
+- `amount_cents` (`BIGINT`, > 0 e no máximo 1.000.000.000)
 - `currency` (`BRL`)
 - `method` (`CARD`, futuramente `PIX`, `BOLETO`)
+- `payment_token` (`tok_...`) — nunca número de cartão
+- `description` (opcional)
 - `status` (ver máquina de estados)
-- `card_token` (`tok_...`) — nunca número de cartão
-- `idempotency_key`
-- `psp_reference` (referência devolvida pelo PSP)
+- `metadata` (`jsonb`, opcional)
 - `created_at`, `updated_at`
-- `version` (controle de concorrência otimista quando houver JPA)
+- `version` (controle de concorrência otimista com JPA)
+
+A chave de idempotência não fica em `payment`: ela pertence à operação de
+criação e é registrada em `PaymentIdempotencyKey`.
+
+### PaymentStatusHistory
+
+- `id` (sequencial)
+- `payment_id`
+- `from_status` (nulo na criação)
+- `to_status`
+- `reason`
+- `occurred_at`
+
+Append-only: cada transição — inclusive a criação `NULL → PENDING` — gera uma
+linha. As colunas usam `from_status`/`to_status` porque `from` e `to` são
+palavras reservadas em SQL.
+
+### PaymentIdempotencyKey
+
+- `id` (UUID)
+- `merchant_id`
+- `idempotency_key`
+- `operation` (`CREATE_PAYMENT`)
+- `request_hash` (SHA-256 do corpo canônico validado)
+- `response_status`, `response_body`
+- `created_at`, `expires_at`
+- Restrição única em (`merchant_id`, `idempotency_key`)
 
 ### PaymentAttempt
 
@@ -83,13 +113,6 @@ mesmo valor (dupla entrada).
 - `id`, `aggregate_type`, `aggregate_id`, `event_type`, `event_version`,
   `payload`, `status`, `created_at`, `published_at`
 
-### IdempotencyRecord
-
-- `merchant_id`, `idempotency_key`, `request_hash`
-- `response_status`, `response_body`
-- `created_at`, `expires_at`
-- Restrição única em (`merchant_id`, `idempotency_key`)
-
 ## Máquina de estados do pagamento
 
 Estados oficiais:
@@ -99,7 +122,7 @@ Estados oficiais:
 | `PENDING` | Pagamento criado, aguardando resposta do PSP | Não |
 | `AUTHORIZED` | Valor autorizado, ainda não capturado | Não |
 | `CAPTURED` | Valor capturado, aguardando liquidação | Não |
-| `SETTLED` | Valor liquidado financeiramente | Não (pode estornar) |
+| `SETTLED` | Valor liquidado financeiramente | Sim na Fase 1 (estorno após liquidação entra na Fase 4) |
 | `DECLINED` | PSP negou a autorização | Sim |
 | `FAILED` | Falha técnica após esgotar tentativas | Sim |
 | `REFUNDED` | Pagamento integralmente estornado | Sim |
@@ -116,12 +139,16 @@ stateDiagram-v2
     AUTHORIZED --> CANCELED: void/estorno da autorização
     CAPTURED --> SETTLED: liquidação confirmada
     CAPTURED --> REFUNDED: estorno total
-    SETTLED --> REFUNDED: estorno total
+    SETTLED --> [*]
     DECLINED --> [*]
     FAILED --> [*]
     CANCELED --> [*]
     REFUNDED --> [*]
 ```
+
+> **Fase 1:** `SETTLED` é terminal. O estorno após a liquidação
+> (`SETTLED → REFUNDED`) será introduzido na Fase 4, junto com refunds e
+> ledger, em nova decisão registrada em ADR.
 
 ### Transições permitidas
 
@@ -135,10 +162,11 @@ stateDiagram-v2
 | `AUTHORIZED` | `CANCELED` | Void da autorização |
 | `CAPTURED` | `SETTLED` | Liquidação confirmada pelo PSP |
 | `CAPTURED` | `REFUNDED` | Estorno total antes da liquidação |
-| `SETTLED` | `REFUNDED` | Estorno total após a liquidação |
 
-Qualquer outra transição é inválida e deve ser rejeitada, mantendo o estado
-atual e registrando a tentativa.
+Qualquer outra transição é inválida: o domínio lança
+`InvalidPaymentTransitionException`, o estado atual é mantido e a borda
+responde `409 invalid_transition`. A tentativa não é registrada no histórico;
+apenas mudanças efetivas geram linhas append-only.
 
 ### Estornos parciais
 
@@ -156,18 +184,24 @@ classe, isso será decidido em uma nova ADR.
 
 ## Invariantes
 
-1. `amount_cents > 0`; valores são inteiros em centavos.
+1. `amount_cents > 0` e `amount_cents <= 1_000_000_000`; valores são inteiros
+   em centavos.
 2. A moeda do MVP é `BRL`.
 3. Mudanças de estado passam exclusivamente pela máquina de estados; nenhum
    código define `status` diretamente.
 4. Estados terminais não saem do estado.
 5. A soma dos estornos confirmados não pode exceder o valor capturado.
 6. `(merchant_id, idempotency_key)` é único.
-7. Mesma chave + mesmo payload retorna a mesma resposta; mesma chave + payload
-   diferente é conflito (HTTP 409).
-8. A partir da Fase 3, mudança de estado e evento no outbox são gravados na
+7. Mesma chave + mesmo payload retorna a mesma resposta com
+   `Idempotent-Replayed: true`; mesma chave + payload diferente é conflito
+   (HTTP 422 `idempotency_conflict`).
+8. Reserva da chave, pagamento, histórico e resposta são gravados na mesma
+   transação; falha em qualquer etapa desfaz a reserva.
+9. A partir da Fase 3, mudança de estado e evento no outbox são gravados na
    mesma transação.
-9. Nenhum dado de cartão real é persistido, logado ou emitido em evento.
+10. Nenhum dado de cartão real é persistido, logado ou emitido em evento.
+11. Todo pagamento é criado e consultado no escopo do comerciante autenticado;
+    `merchant_id` nunca vem do cliente.
 
 ## Eventos de domínio (esboço, Fase 3)
 
@@ -205,7 +239,7 @@ idempotentes por `event_id`.
 
 ## O que este documento não define
 
-- Schema SQL definitivo (entra nas migrações de cada fase).
-- Contratos HTTP completos (entram na Fase 1).
+- Detalhes de contrato HTTP, headers e exemplos: ver [`API.md`](API.md).
 - Escolha de broker e formato de serialização (Fase 3).
 - Regras de PIX/boleto (Fase 5).
+- Refunds, ledger e conciliação (Fase 4).
