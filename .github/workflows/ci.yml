@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: Build e testes
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Testar payments-api
+        working-directory: payments-api
+        run: mvn -B verify
+
+      - name: Testar psp-simulator
+        working-directory: psp-simulator
+        run: mvn -B verify
+
+      - name: Validar docker-compose
+        run: docker compose --profile core config --quiet
