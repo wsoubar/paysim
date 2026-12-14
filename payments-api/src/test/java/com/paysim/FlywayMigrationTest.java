@@ -1,23 +1,34 @@
 package com.paysim;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class FlywayMigrationTest extends AbstractIntegrationTest {
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
-
     @Test
     void baselineMigrationWasAppliedSuccessfully() {
-        Integer appliedBaseline = jdbcTemplate.queryForObject(
-                "select count(*) from flyway_schema_history where version = '1' and success = true",
+        assertApplied("1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"2", "3", "4"})
+    void phaseOneMigrationsWereAppliedSuccessfully(String version) {
+        assertApplied(version);
+    }
+
+    @Test
+    void phaseOneTablesExist() {
+        Integer tables = jdbcTemplate.queryForObject(
+                "select count(*) from information_schema.tables "
+                        + "where table_schema = 'public' "
+                        + "and table_name in ('merchant', 'payment', "
+                        + "'payment_status_history', 'payment_idempotency_key')",
                 Integer.class);
 
-        assertThat(appliedBaseline).isEqualTo(1);
+        assertThat(tables).isEqualTo(4);
     }
 
     @Test
@@ -27,5 +38,15 @@ class FlywayMigrationTest extends AbstractIntegrationTest {
                 Integer.class);
 
         assertThat(failed).isZero();
+    }
+
+    private void assertApplied(String version) {
+        Integer applied = jdbcTemplate.queryForObject(
+                "select count(*) from flyway_schema_history "
+                        + "where version = ? and success = true",
+                Integer.class,
+                version);
+
+        assertThat(applied).isEqualTo(1);
     }
 }
