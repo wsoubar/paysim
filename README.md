@@ -3,6 +3,11 @@
 Projeto de estudo com uma API de pagamentos em monólito modular
 (`payments-api`) e um simulador de PSP separado (`psp-simulator`).
 
+## Ferramentas deste estudo
+
+Este projeto está sendo desenvolvido com o **OpenCode** utilizando **modelos
+free**. O primeiro modelo utilizado foi o **DeepSeek V4.1 Flash Free**.
+
 - Comece por [`AGENTS.md`](AGENTS.md) para visão geral, convenções e comandos.
 - Arquitetura: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - Domínio e estados: [`docs/DOMAIN.md`](docs/DOMAIN.md)
