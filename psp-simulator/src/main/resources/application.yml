@@ -1,6 +1,24 @@
 spring:
   application:
     name: psp-simulator
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    datatype:
+      datetime:
+        write-dates-as-timestamps: false
 
 server:
   port: ${SERVER_PORT:8081}
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+psp:
+  latency-ms: ${PSP_LATENCY_MS:0}
+  error-rate: ${PSP_ERROR_RATE:0.0}
+  # Maior que o read timeout padrão do payments-api (2s).
+  timeout-delay-ms: ${PSP_TIMEOUT_DELAY_MS:3000}
+  intermittent-failures: ${PSP_INTERMITTENT_FAILURES:2}

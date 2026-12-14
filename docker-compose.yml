@@ -49,8 +49,13 @@ services:
     profiles: ["core"]
     environment:
       SERVER_PORT: 8081
+      PSP_LATENCY_MS: ${PSP_LATENCY_MS:-0}
+      PSP_ERROR_RATE: ${PSP_ERROR_RATE:-0.0}
+      PSP_TIMEOUT_DELAY_MS: ${PSP_TIMEOUT_DELAY_MS:-3000}
+      PSP_INTERMITTENT_FAILURES: ${PSP_INTERMITTENT_FAILURES:-2}
     ports:
-      - "${PSP_SIMULATOR_PORT:-8081}:8081"
+      # O simulador não tem autenticação; exponha apenas no loopback local.
+      - "127.0.0.1:${PSP_SIMULATOR_PORT:-8081}:8081"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8081/health"]
       interval: 10s
