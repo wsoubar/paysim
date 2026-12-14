@@ -56,6 +56,31 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void replayedBodyMatchesASubsequentReadExactly() {
+        CreatedMerchant merchant = createMerchant("Loja Precisão");
+        String key = "idem-timestamp-precision";
+        String body = paymentBody(8_700, "tok_precision");
+
+        TestHttpClient.Response first = api.post(
+                "/v1/payments", body, idempotentHeaders(merchant.apiKey(), key));
+        assertThat(first.status()).as(first.body()).isEqualTo(201);
+
+        String createdAt = first.json().get("created_at").asText();
+        assertThat(java.time.Instant.parse(createdAt).getNano() % 1_000).isZero();
+
+        TestHttpClient.Response replay = api.post(
+                "/v1/payments", body, idempotentHeaders(merchant.apiKey(), key));
+        TestHttpClient.Response fetched = api.get(
+                "/v1/payments/" + first.json().get("id").asText(),
+                merchantHeaders(merchant.apiKey()));
+
+        assertThat(replay.header("Idempotent-Replayed")).isEqualTo("true");
+        assertThat(fetched.status()).isEqualTo(200);
+        assertThat(replay.body()).isEqualTo(first.body());
+        assertThat(fetched.body()).isEqualTo(first.body());
+    }
+
+    @Test
     void sameKeyWithDifferentBodyReturns422AndKeepsTheOriginalPayment() {
         CreatedMerchant merchant = createMerchant("Loja Conflito");
         String key = "idem-conflict";
