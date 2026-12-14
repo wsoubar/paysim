@@ -1,3 +1,7 @@
 logging:
   level:
     com.paysim: DEBUG
+
+paysim:
+  security:
+    admin-api-key: ${PAYSIM_ADMIN_API_KEY:dev-admin-key-change-me}

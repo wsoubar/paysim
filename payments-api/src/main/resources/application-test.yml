@@ -1,5 +1,11 @@
 spring:
   datasource:
     hikari:
-      maximum-pool-size: 5
+      maximum-pool-size: 10
       minimum-idle: 1
+
+paysim:
+  security:
+    admin-api-key: test-admin-key
+  idempotency:
+    ttl: PT24H
