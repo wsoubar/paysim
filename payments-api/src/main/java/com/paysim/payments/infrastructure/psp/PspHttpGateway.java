@@ -28,7 +28,10 @@ import com.paysim.payments.application.psp.PspGateway;
  * <p>O retry envolve o circuit breaker: cada tentativa é contabilizada e o
  * circuit breaker pode negar a chamada sem tocar no PSP. Timeouts, 5xx e
  * respostas inválidas são resultados desconhecidos; connection refused e
- * connect timeout são indisponibilidade comprovada.</p>
+ * connect timeout são indisponibilidade comprovada. Se qualquer tentativa já
+ * pôde ter chegado ao PSP, o resultado é desconhecido mesmo que uma tentativa
+ * posterior seja bloqueada pelo circuit breaker ou recuse a conexão: não é
+ * possível provar que nada foi processado.</p>
  */
 @Component
 public class PspHttpGateway implements PspGateway {
@@ -202,14 +205,19 @@ public class PspHttpGateway implements PspGateway {
             attempts.add(attempt(
                     sequence.incrementAndGet(), "CIRCUIT_OPEN", null, "circuit_open",
                     ex.getMessage(), null, clock.instant()));
-            result = PspCallResult.unavailable(
-                    "circuit_open", "Circuit breaker is open for the PSP", attempts);
+            result = mayHaveBeenProcessed(attempts)
+                    ? PspCallResult.unknown(
+                            "circuit_open",
+                            "Circuit breaker opened after indeterminate PSP attempts",
+                            attempts)
+                    : PspCallResult.unavailable(
+                            "circuit_open", "Circuit breaker is open for the PSP", attempts);
         } catch (PspClientException ex) {
             result = PspCallResult.rejected(ex.code(), ex.getMessage(), attempts);
         } catch (PspTransportException ex) {
-            result = ex.definitelyNotSent()
-                    ? PspCallResult.unavailable(ex.code(), ex.getMessage(), attempts)
-                    : PspCallResult.unknown(ex.code(), ex.getMessage(), attempts);
+            result = mayHaveBeenProcessed(attempts) || !ex.definitelyNotSent()
+                    ? PspCallResult.unknown(ex.code(), ex.getMessage(), attempts)
+                    : PspCallResult.unavailable(ex.code(), ex.getMessage(), attempts);
         } catch (PspServerException ex) {
             result = PspCallResult.unknown(
                     "psp_server_error", ex.getMessage(), attempts);
@@ -223,6 +231,18 @@ public class PspHttpGateway implements PspGateway {
 
         recordMetrics(operation, result.outcome().name().toLowerCase(Locale.ROOT), started);
         return result;
+    }
+
+    /**
+     * Indica se alguma tentativa pode ter sido processada pelo PSP (timeout de
+     * leitura, 5xx ou resposta inválida). Depois disso, nenhuma tentativa
+     * posterior -- bloqueada ou com conexão recusada -- prova o contrário.
+     */
+    private static boolean mayHaveBeenProcessed(List<PspAttempt> attempts) {
+        return attempts.stream().anyMatch(attempt ->
+                "TIMEOUT".equals(attempt.outcome())
+                        || "ERROR".equals(attempt.outcome())
+                        || "PROTOCOL_ERROR".equals(attempt.outcome()));
     }
 
     private PspAttempt attempt(

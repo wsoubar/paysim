@@ -244,6 +244,26 @@ class PspHttpGatewayTest {
     }
 
     @Test
+    void circuitOpeningMidRetryAfterServerErrorsIsUnknownNotUnavailable() {
+        // minCalls=2: a segunda tentativa com 500 abre o CB; a terceira é
+        // bloqueada sem tocar no PSP. Como as anteriores podem ter sido
+        // processadas, o resultado é UNKNOWN (conciliável), não UNAVAILABLE.
+        psp.stubFor(post(urlEqualTo(AUTHORIZE_PATH))
+                .willReturn(aResponse().withStatus(500)));
+        Fixture fixture = gateway(
+                Duration.ofSeconds(2), 3, 10, 2, 50.0f, Duration.ofSeconds(5), 1);
+
+        PspCallResult result = fixture.gateway().authorize(command());
+
+        assertThat(result.outcome()).isEqualTo(Outcome.UNKNOWN);
+        assertThat(result.errorCode()).isEqualTo("circuit_open");
+        assertThat(result.attempts()).extracting(attempt -> attempt.outcome())
+                .containsExactly("ERROR", "ERROR", "CIRCUIT_OPEN");
+        assertThat(fixture.breaker().getState()).isEqualTo(CircuitBreaker.State.OPEN);
+        psp.verify(2, postRequestedFor(urlEqualTo(AUTHORIZE_PATH)));
+    }
+
+    @Test
     void halfOpenAndClosesAfterASuccessfulProbe() throws Exception {
         psp.stubFor(post(urlEqualTo(AUTHORIZE_PATH))
                 .willReturn(aResponse().withStatus(500)));
