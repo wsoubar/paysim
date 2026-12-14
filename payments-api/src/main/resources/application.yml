@@ -29,7 +29,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics
   endpoint:
     health:
       show-details: never
@@ -49,6 +49,23 @@ paysim:
     admin-api-key: ${PAYSIM_ADMIN_API_KEY:}
   idempotency:
     ttl: ${PAYSIM_IDEMPOTENCY_TTL:PT24H}
+  psp:
+    base-url: ${PSP_BASE_URL:http://localhost:8081}
+    connect-timeout: ${PSP_CONNECT_TIMEOUT:PT1S}
+    read-timeout: ${PSP_READ_TIMEOUT:PT2S}
+    # Espera curta por uma requisição concorrente com a mesma Idempotency-Key.
+    idempotency-wait: ${PAYSIM_IDEMPOTENCY_WAIT:PT3S}
+    retry:
+      max-attempts: ${PSP_RETRY_MAX_ATTEMPTS:3}
+      initial-backoff: ${PSP_RETRY_INITIAL_BACKOFF:PT0.2S}
+      max-backoff: ${PSP_RETRY_MAX_BACKOFF:PT1S}
+      jitter: ${PSP_RETRY_JITTER:0.5}
+    circuit-breaker:
+      sliding-window-size: ${PSP_CB_SLIDING_WINDOW_SIZE:10}
+      minimum-number-of-calls: ${PSP_CB_MINIMUM_CALLS:5}
+      failure-rate-threshold: ${PSP_CB_FAILURE_RATE_THRESHOLD:50}
+      wait-duration-in-open-state: ${PSP_CB_WAIT_OPEN:PT5S}
+      permitted-number-of-calls-in-half-open-state: ${PSP_CB_HALF_OPEN_CALLS:2}
   payments:
     max-amount-cents: ${PAYSIM_MAX_AMOUNT_CENTS:1000000000}
     default-page-size: 20
