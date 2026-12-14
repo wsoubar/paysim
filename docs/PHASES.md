@@ -68,7 +68,8 @@ cenários, eventos, ledger, Redis, broker, observabilidade e autenticação.
 ### Objetivo
 
 Implementar o fluxo síncrono básico de pagamento com persistência,
-idempotência e máquina de estados, usando um PSP fake em processo (sem rede).
+idempotência e máquina de estados, **sem** integrar com o PSP: na Fase 1 as
+transições são simuladas por um comando administrativo temporário.
 
 ### Entregáveis
 

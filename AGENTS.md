@@ -166,6 +166,7 @@ Regras práticas:
 
 - [Arquitetura](docs/ARCHITECTURE.md)
 - [Domínio](docs/DOMAIN.md)
+- [Contrato HTTP da Fase 1](docs/API.md)
 - [Simulador do PSP](docs/SIMULATOR.md)
 - [Fases e critérios de aceite](docs/PHASES.md)
 - [ADRs](docs/adr/README.md)
