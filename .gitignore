@@ -1,0 +1,26 @@
+# Build
+target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# Environment / secrets
+.env
+.env.local
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+
+# Logs / OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Test / coverage
+*.exec
+coverage/
