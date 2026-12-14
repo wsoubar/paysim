@@ -1,0 +1,404 @@
+openapi: 3.1.0
+info:
+  title: PSP Simulator API
+  description: |
+    Contrato do provedor externo simulado (psp-simulator), consumido pelo
+    payments-api via porta PspGateway (ADR-0009). Este arquivo é a fonte do
+    contrato: os stubs WireMock dos testes de integração do payments-api
+    reproduzem estas respostas deterministicamente, e o contrato real é
+    exercitado ponta a ponta por `make e2e`.
+    Nenhum dado de cartão real: apenas tokens simulados `tok_...`.
+  version: v1
+servers:
+  - url: http://localhost:8081
+    description: Ambiente local (Compose expõe apenas em 127.0.0.1)
+paths:
+  /psp/v1/authorizations:
+    post:
+      summary: Autoriza um pagamento no PSP
+      description: |
+        Cenários por token (vence) ou por `amount_cents % 100`:
+        00 aprovado, 05 recusado, 51 timeout (registra a autorização antes do
+        atraso), 52 erro 500 intermitente, 77 reservado à Fase 3 (hoje aprova).
+        Tokens: tok_declined_0002, tok_timeout, tok_timeout_lost (nada é
+        registrado), tok_error_500.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorizationRequest'
+      responses:
+        '201':
+          description: Autorização criada/aprovada ou recusada (ver status)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /psp/v1/authorizations/{pspReference}:
+    get:
+      summary: Consulta uma autorização pela referência do PSP
+      parameters:
+        - $ref: '#/components/parameters/PspReference'
+      responses:
+        '200':
+          description: Autorização encontrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '404':
+          $ref: '#/components/responses/Error'
+  /psp/v1/authorizations/by-reference/{reference}:
+    get:
+      summary: Consulta uma autorização pela referência externa (id do pagamento)
+      description: Usado pela conciliação administrativa do payments-api.
+      parameters:
+        - name: reference
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Autorização encontrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '404':
+          $ref: '#/components/responses/Error'
+  /psp/v1/authorizations/{pspReference}/captures:
+    post:
+      summary: Captura uma autorização AUTHORIZED
+      parameters:
+        - $ref: '#/components/parameters/PspReference'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureRequest'
+      responses:
+        '200':
+          description: Autorização capturada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+  /psp/v1/authorizations/{pspReference}/cancellations:
+    post:
+      summary: Cancela uma autorização AUTHORIZED
+      parameters:
+        - $ref: '#/components/parameters/PspReference'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancellationRequest'
+      responses:
+        '200':
+          description: Autorização cancelada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+  /sim/admin/requests:
+    get:
+      summary: Lista requisições recebidas (mais recentes primeiro)
+      parameters:
+        - name: reference
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 100
+      responses:
+        '200':
+          description: Lista de requisições registradas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PspRequestLog'
+  /sim/admin/config:
+    get:
+      summary: Configuração efetiva do simulador
+      responses:
+        '200':
+          description: Configuração atual
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimulatorConfig'
+  /sim/admin/latency:
+    post:
+      summary: Ajusta a latência global (ms)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LatencyRequest'
+      responses:
+        '200':
+          description: Configuração atualizada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimulatorConfig'
+  /sim/admin/failure-rate:
+    post:
+      summary: Ajusta a fração de erros 500 aleatórios (0.0–1.0)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FailureRateRequest'
+      responses:
+        '200':
+          description: Configuração atualizada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimulatorConfig'
+  /sim/admin/timeout-delay:
+    post:
+      summary: Ajusta o atraso dos cenários de timeout (ms)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TimeoutDelayRequest'
+      responses:
+        '200':
+          description: Configuração atualizada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimulatorConfig'
+  /sim/admin/intermittent-failures:
+    post:
+      summary: Ajusta quantas chamadas falham no cenário 52
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntermittentFailuresRequest'
+      responses:
+        '200':
+          description: Configuração atualizada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimulatorConfig'
+  /sim/admin/reset:
+    post:
+      summary: Apaga autorizações, chaves de idempotência, contadores e logs
+      responses:
+        '204':
+          description: Estado limpo
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 1-255 caracteres [A-Za-z0-9._:-]; estável entre retries.
+      schema:
+        type: string
+    PspReference:
+      name: pspReference
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    Error:
+      description: Erro do PSP (Problem Details)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    AuthorizationRequest:
+      type: object
+      additionalProperties: false
+      required: [amount_cents, currency, payment_token, reference]
+      properties:
+        amount_cents:
+          type: integer
+          format: int64
+          example: 1000
+        currency:
+          type: string
+          pattern: ^BRL$
+          example: BRL
+        payment_token:
+          type: string
+          pattern: ^tok_[A-Za-z0-9_]{3,60}$
+          example: tok_approved
+        reference:
+          type: string
+          maxLength: 120
+          description: Referência externa do chamador (id do pagamento).
+          example: payment-uuid
+        description:
+          type: string
+          maxLength: 255
+    CaptureRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        amount_cents:
+          type: integer
+          format: int64
+          nullable: true
+        reason:
+          type: string
+          maxLength: 255
+    CancellationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 255
+    AuthorizationResponse:
+      type: object
+      properties:
+        psp_reference:
+          type: string
+          example: psp_00000000-0000-0000-0000-000000000000
+        status:
+          type: string
+          enum: [AUTHORIZED, DECLINED, CAPTURED, CANCELED]
+        amount_cents:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        reference:
+          type: string
+        decline_code:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ErrorResponse:
+      type: object
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+    PspRequestLog:
+      type: object
+      properties:
+        sequence:
+          type: integer
+        method:
+          type: string
+        path:
+          type: string
+        operation:
+          type: string
+        idempotency_key:
+          type: string
+          nullable: true
+        reference:
+          type: string
+          nullable: true
+        psp_reference:
+          type: string
+          nullable: true
+        http_status:
+          type: integer
+        scenario:
+          type: string
+          nullable: true
+        occurred_at:
+          type: string
+          format: date-time
+    SimulatorConfig:
+      type: object
+      properties:
+        latency_ms:
+          type: integer
+        error_rate:
+          type: number
+          format: double
+        timeout_delay_ms:
+          type: integer
+        intermittent_failures:
+          type: integer
+    LatencyRequest:
+      type: object
+      required: [latency_ms]
+      properties:
+        latency_ms:
+          type: integer
+          minimum: 0
+    FailureRateRequest:
+      type: object
+      required: [error_rate]
+      properties:
+        error_rate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+    TimeoutDelayRequest:
+      type: object
+      required: [timeout_delay_ms]
+      properties:
+        timeout_delay_ms:
+          type: integer
+          minimum: 0
+    IntermittentFailuresRequest:
+      type: object
+      required: [failures]
+      properties:
+        failures:
+          type: integer
+          minimum: 0

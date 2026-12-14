@@ -9,8 +9,12 @@ propósito**: lento, instável, duplicado e sujeito a erros.
 Ele não processa dinheiro real, não fala com bandeiras e não aceita dados de
 cartão reais. O único dado de cartão aceito é um token simulado `tok_...`.
 
-> **Status na Fase 0:** apenas o esqueleto Spring Boot com `GET /health`.
-> Os cenários e endpoints descritos abaixo entram nas Fases 2 e 3.
+> **Status:** implementado na Fase 2 (autorizações, capturas, cancelamentos,
+> consulta por referência, cenários mágicos e API de controle `/sim/admin`).
+> O contrato formal está em [`psp-simulator-openapi.yaml`](psp-simulator-openapi.yaml)
+> e é exercitado de ponta a ponta por `make e2e`. Webhooks continuam na Fase 3.
+> O estado é **em memória**: reiniciar o processo apaga autorizações, chaves
+> de idempotência, contadores e o log de requisições.
 
 ## Como escolher um cenário
 
@@ -25,83 +29,105 @@ cartão**. Isso permite testes legíveis sem precisar de configuração extra.
 
 ## Tabela de cenários mágicos
 
-| Valor (centavos) | Token | Cenário | Resposta síncrona | Webhook (Fase 3) |
-| ---: | --- | --- | --- | --- |
-| `1000` | `tok_approved` | Aprovado | `201` com status `AUTHORIZED` | `payment.authorized` normal |
-| `2000` | `tok_declined` | Negado | `201` com status `DECLINED` e `decline_code` | `payment.declined` normal |
-| `3000` | `tok_timeout` | Timeout | Não responde antes do timeout do cliente (sleep configurável) | Nenhum |
-| `4000` | `tok_error_500` | Erro interno | `500` com corpo de erro do PSP | Nenhum |
-| `5000` | `tok_delayed_webhook` | Aprovado com webhook atrasado | `201` com status `AUTHORIZED` | Mesmo evento após atraso configurável (padrão 10 s) |
-| `6000` | `tok_duplicate_webhook` | Aprovado com webhook duplicado | `201` com status `AUTHORIZED` | Mesmo `event_id` entregue duas vezes |
+A resolução é por **sufixo do valor** (`amount_cents % 100`) ou por **token**
+(o token vence quando ambos são mágicos e divergem):
 
-Sugestão de uso nos testes:
+| `amount_cents % 100` | Token | Cenário | Resposta síncrona |
+| ---: | --- | --- | --- |
+| `00` | `tok_approved` | Aprovado | `201` com status `AUTHORIZED` |
+| `05` | `tok_declined_0002` | Recusado | `201` com status `DECLINED` e `decline_code: insufficient_funds` |
+| `51` | `tok_timeout` | Timeout | A autorização é **registrada antes** do atraso (`PSP_TIMEOUT_DELAY_MS`); o cliente desiste por read timeout, mas a conciliação encontra a autorização |
+| `52` | — | Intermitente | `500` nas primeiras `PSP_INTERMITTENT_FAILURES` chamadas (por referência), depois aprova — exercita o retry com a mesma chave |
+| `77` | `tok_delayed_webhook`, `tok_duplicate_webhook` | Reservado à Fase 3 | Na Fase 2, aprova normalmente (`201 AUTHORIZED`) |
+| — | `tok_timeout_lost` | Timeout perdido | **Nada é registrado**; após o atraso responde erro — a conciliação não encontra a autorização |
+| — | `tok_error_500` | Erro 500 permanente | `500` em toda chamada |
+
+Valores/tokens sem cenário mágico aprovam. Sugestão de uso:
 
 ```text
-valor 1000 / tok_approved          → caminho feliz
-valor 2000 / tok_declined          → negação de negócio
-valor 3000 / tok_timeout           → timeout de rede
-valor 4000 / tok_error_500         → erro 5xx do provedor
-valor 5000 / tok_delayed_webhook   → evento fora de ordem/atrasado
-valor 6000 / tok_duplicate_webhook → duplicidade de entrega
+1000 / tok_approved          → caminho feliz
+1005 / tok_declined_0002     → negação de negócio
+1051 / tok_timeout           → timeout com autorização registrada (concilia)
+1052 / tok_*                 → 500, 500, depois aprova (retry)
+1000 / tok_timeout_lost      → timeout sem registro (conciliação não encontra)
+1000 / tok_error_500         → 500 sempre (esgota retries)
+1077 / qualquer token        → aprovado na Fase 2 (reservado p/ Fase 3)
 ```
 
-## Contrato HTTP (esboço — Fase 2)
+## Contrato HTTP (Fase 2)
 
-### Criar cobrança
+Contrato completo e versionado em
+[`psp-simulator-openapi.yaml`](psp-simulator-openapi.yaml). Resumo:
+
+| Método e rota | Uso |
+| --- | --- |
+| `POST /psp/v1/authorizations` | Autorizar (exige `Idempotency-Key`) |
+| `GET /psp/v1/authorizations/{pspReference}` | Consultar pela referência do PSP |
+| `GET /psp/v1/authorizations/by-reference/{reference}` | Consultar pela referência externa (id do pagamento) — usado na conciliação |
+| `POST /psp/v1/authorizations/{pspReference}/captures` | Capturar (exige `Idempotency-Key`) |
+| `POST /psp/v1/authorizations/{pspReference}/cancellations` | Cancelar (exige `Idempotency-Key`) |
+| `GET /health` | Health check (`{"status":"UP"}`) |
+
+### Autorizar
 
 ```http
-POST /v1/charges
+POST /psp/v1/authorizations
+Idempotency-Key: auth-<payment-id>
 Content-Type: application/json
 
 {
   "amount_cents": 1000,
   "currency": "BRL",
-  "card_token": "tok_approved",
-  "reference": "payment-uuid"
+  "payment_token": "tok_approved",
+  "reference": "<payment-id>",
+  "description": "Pedido 1234"
 }
 ```
 
-Resposta aprovada:
+Resposta `201` aprovada/recusada:
 
 ```json
 {
   "psp_reference": "psp_...",
   "status": "AUTHORIZED",
   "amount_cents": 1000,
-  "currency": "BRL"
+  "currency": "BRL",
+  "reference": "<payment-id>",
+  "decline_code": null,
+  "created_at": "2026-12-14T18:00:00Z",
+  "updated_at": "2026-12-14T18:00:00Z"
 }
 ```
 
-Resposta negada:
+Recusa de negócio também é `201`, com `status: "DECLINED"` e
+`decline_code: "insufficient_funds"`. Erros seguem Problem Details com
+`code` estável (`psp_internal_error`, `invalid_idempotency_key`,
+`idempotency_conflict`, `authorization_not_found`,
+`invalid_authorization_state`, ...).
 
-```json
-{
-  "psp_reference": "psp_...",
-  "status": "DECLINED",
-  "decline_code": "insufficient_funds"
-}
-```
+O simulador é idempotente por `(operação, Idempotency-Key)`: mesma chave +
+mesmo corpo devolve a resposta original; mesma chave + corpo diferente é
+`409`. Captura/cancelamento de autorização não `AUTHORIZED` é `409`;
+referência inexistente é `404`.
 
-### Consultar cobrança
+### API de controle (`/sim/admin`, sem autenticação)
 
-```http
-GET /v1/charges/{psp_reference}
-```
+Publicada no Compose apenas em `127.0.0.1` — nunca exponha fora do loopback.
 
-### Capturar
-
-```http
-POST /v1/charges/{psp_reference}/capture
-```
+| Rota | Efeito |
+| --- | --- |
+| `GET /sim/admin/config` | Configuração efetiva (latência, taxa de erro, atraso de timeout, falhas intermitentes) |
+| `GET /sim/admin/requests?reference=&limit=` | Requisições recebidas, mais recentes primeiro |
+| `POST /sim/admin/latency` `{"latency_ms": N}` | Ajusta a latência global |
+| `POST /sim/admin/failure-rate` `{"error_rate": 0.0..1.0}` | Liga a taxa de erro 500 aleatório |
+| `POST /sim/admin/timeout-delay` `{"timeout_delay_ms": N}` | Ajusta o atraso dos cenários de timeout |
+| `POST /sim/admin/intermittent-failures` `{"failures": N}` | Quantas chamadas falham no cenário `52` |
+| `POST /sim/admin/reset` | Apaga autorizações, chaves, contadores e logs (HTTP 204) |
 
 ### Estornar (Fase 4)
 
-```http
-POST /v1/charges/{psp_reference}/refunds
-```
-
-Os contratos definitivos serão congelados na Fase 2, com testes de contrato e
-ADR se houver decisão relevante.
+`POST /psp/v1/authorizations/{pspReference}/refunds` — ainda não existe; entra
+com refunds e ledger na Fase 4.
 
 ## Webhooks (Fase 3)
 
@@ -120,14 +146,17 @@ Comportamentos:
 - **Falha:** endpoints que respondem 5xx são retentados com backoff pelo lado
   do `payments-api`, não pelo simulador (o simulador apenas entrega).
 
-## Configuração (esboço)
+## Configuração
 
 | Variável | Efeito | Padrão |
 | --- | --- | --- |
 | `PSP_LATENCY_MS` | Latência artificial em todas as respostas | `0` |
-| `PSP_TIMEOUT_SECONDS` | Tempo de espera antes de não responder no cenário timeout | `30` |
-| `PSP_WEBHOOK_DELAY_SECONDS` | Atraso do webhook do cenário atrasado | `10` |
-| `PSP_ERROR_RATE` | Fração de respostas 500 aleatórias (0.0–1.0) | `0` |
+| `PSP_ERROR_RATE` | Fração de respostas 500 aleatórias (0.0–1.0) | `0.0` |
+| `PSP_TIMEOUT_DELAY_MS` | Atraso dos cenários de timeout (maior que o read timeout do payments-api, 2s) | `3000` |
+| `PSP_INTERMITTENT_FAILURES` | Quantidade de 500 antes de aprovar no cenário `52` | `2` |
+| `PSP_WEBHOOK_DELAY_SECONDS` | Atraso do webhook do cenário atrasado (Fase 3) | `10` |
+
+Os valores podem ser alterados em runtime pela API de controle `/sim/admin`.
 
 ## Determinismo
 
@@ -141,5 +170,6 @@ usam devem fixar a seed ou o comportamento esperado.
 - Dados reais de cartão, PAN, CVV ou validação de bandeira.
 - Adquirente, criptografia de PIN, 3-D Secure real.
 - PIX e boleto (Fase 5).
-- Persistência durável de cobranças antes da Fase 2; a decisão (memória vs.
-  banco) será registrada em ADR.
+- Persistência durável: o estado vive em memória e some no restart. Para o
+  estudo da Fase 2 isso é suficiente — os testes determinísticos cobrem o
+  comportamento; persistir o simulador não ensina nada sobre a API.

@@ -42,11 +42,15 @@ físico entra sempre via Flyway; as tabelas da Fase 1 estão nas migrações V2�
 - `description` (opcional)
 - `status` (ver máquina de estados)
 - `metadata` (`jsonb`, opcional)
+- `psp_reference` (referência da autorização no PSP, quando conhecida)
+- `decline_code` (código de recusa devolvido pelo PSP, quando houver)
+- `last_psp_error` (último erro de integração, ex.: `psp_timeout`,
+  `circuit_open`; limpo quando o PSP confirma um estado)
 - `created_at`, `updated_at`
 - `version` (controle de concorrência otimista com JPA)
 
-A chave de idempotência não fica em `payment`: ela pertence à operação de
-criação e é registrada em `PaymentIdempotencyKey`.
+A chave de idempotência não fica em `payment`: ela pertence à operação
+(criação, captura ou cancelamento) e é registrada em `PaymentIdempotencyKey`.
 
 ### PaymentStatusHistory
 
@@ -66,19 +70,27 @@ palavras reservadas em SQL.
 - `id` (UUID)
 - `merchant_id`
 - `idempotency_key`
-- `operation` (`CREATE_PAYMENT`)
-- `request_hash` (SHA-256 do corpo canônico validado)
-- `response_status`, `response_body`
+- `operation` (`CREATE_PAYMENT`, `CAPTURE_PAYMENT`, `CANCEL_PAYMENT`)
+- `request_hash` (SHA-256 do corpo canônico validado, incluindo a operação)
+- `resource_id` (pagamento afetado pela operação)
+- `response_status`, `response_body` (preenchidos ao concluir; nulos enquanto
+  a requisição está em andamento)
 - `created_at`, `expires_at`
-- Restrição única em (`merchant_id`, `idempotency_key`)
+- Restrição única em (`merchant_id`, `operation`, `idempotency_key`): a mesma
+  chave do cliente pode ser reutilizada em operações diferentes
 
 ### PaymentAttempt
 
-Criada a partir da Fase 2, para registrar cada chamada ao PSP:
+Criada na Fase 2 (migração `V5`), para registrar cada tentativa de chamada ao
+PSP. Append-only, sem payloads do PSP nem dados sensíveis:
 
-- `id`, `payment_id`, `attempt_number`
-- `outcome` (`APPROVED`, `DECLINED`, `TIMEOUT`, `ERROR`)
-- `psp_reference`, `error_code`
+- `id`, `payment_id`
+- `operation` (`AUTHORIZE`, `CAPTURE`, `CANCEL`, `LOOKUP`)
+- `attempt_number` (dentro da chamada lógica; retries reiniciam a numeração)
+- `outcome` (`APPROVED`, `DECLINED`, `CAPTURED`, `CANCELED`, `REJECTED`,
+  `TIMEOUT`, `ERROR`, `PROTOCOL_ERROR`, `UNAVAILABLE`, `CIRCUIT_OPEN`,
+  `NOT_FOUND`)
+- `psp_reference`, `error_code`, `detail`, `http_status`
 - `started_at`, `finished_at`
 
 ### Refund
@@ -119,12 +131,12 @@ Estados oficiais:
 
 | Estado | Significado | Terminal? |
 | --- | --- | --- |
-| `PENDING` | Pagamento criado, aguardando resposta do PSP | Não |
-| `AUTHORIZED` | Valor autorizado, ainda não capturado | Não |
+| `PENDING` | Pagamento criado, aguardando resposta do PSP — inclui o caso de **resultado desconhecido** (timeout/5xx esgotados), conciliável pelo admin | Não |
+| `AUTHORIZED` | Valor autorizado, ainda não capturado (pode ter uma captura com resultado desconhecido pendente) | Não |
 | `CAPTURED` | Valor capturado, aguardando liquidação | Não |
-| `SETTLED` | Valor liquidado financeiramente | Sim na Fase 1 (estorno após liquidação entra na Fase 4) |
+| `SETTLED` | Valor liquidado financeiramente | Sim (estorno após liquidação entra na Fase 4) |
 | `DECLINED` | PSP negou a autorização | Sim |
-| `FAILED` | Falha técnica após esgotar tentativas | Sim |
+| `FAILED` | Falha definitiva comprovada: PSP recusou a requisição (4xx) ou está comprovadamente indisponível (connection refused, connect timeout, CB aberto sem tentativa indeterminada prévia) | Sim |
 | `REFUNDED` | Pagamento integralmente estornado | Sim |
 | `CANCELED` | Cancelado antes da captura | Sim |
 
@@ -146,9 +158,10 @@ stateDiagram-v2
     REFUNDED --> [*]
 ```
 
-> **Fase 1:** `SETTLED` é terminal. O estorno após a liquidação
+> `SETTLED` é terminal por ora. O estorno após a liquidação
 > (`SETTLED → REFUNDED`) será introduzido na Fase 4, junto com refunds e
-> ledger, em nova decisão registrada em ADR.
+> ledger, em nova decisão registrada em ADR. Na Fase 2 nenhuma transição
+> parte de `SETTLED`, `DECLINED`, `FAILED`, `REFUNDED` ou `CANCELED`.
 
 ### Transições permitidas
 
@@ -156,7 +169,7 @@ stateDiagram-v2
 | --- | --- | --- |
 | `PENDING` | `AUTHORIZED` | PSP aprova a autorização |
 | `PENDING` | `DECLINED` | PSP nega a autorização |
-| `PENDING` | `FAILED` | Timeout/erro técnico após esgotar tentativas |
+| `PENDING` | `FAILED` | PSP comprovadamente não processou: recusa definitiva (4xx) ou indisponibilidade comprovada (ADR-0010). Timeout/5xx esgotados **não** vão para `FAILED` — ficam `PENDING` com `last_psp_error` para conciliação |
 | `PENDING` | `CANCELED` | Comerciante cancela antes da autorização |
 | `AUTHORIZED` | `CAPTURED` | Captura confirmada |
 | `AUTHORIZED` | `CANCELED` | Void da autorização |
@@ -167,6 +180,18 @@ Qualquer outra transição é inválida: o domínio lança
 `InvalidPaymentTransitionException`, o estado atual é mantido e a borda
 responde `409 invalid_transition`. A tentativa não é registrada no histórico;
 apenas mudanças efetivas geram linhas append-only.
+
+**Resultado desconhecido no PSP (Fase 2):** quando a integração não permite
+concluir se o PSP processou a operação (timeout de leitura, 5xx após retries,
+resposta inválida ou CB que abriu após tentativas indeterminadas), o estado
+**não muda** — nenhuma linha `PENDING → PENDING` ou `AUTHORIZED → AUTHORIZED`
+é escrita no histórico. O motivo fica em `payment.last_psp_error` e em
+`payment_attempt`, e a borda responde `201` com o estado atual (criação) ou
+`202` (captura/cancelamento). A conciliação administrativa
+(`POST /v1/admin/payments/{id}/reconcile`) consulta o PSP pela referência
+externa (id do pagamento) e aplica o estado encontrado com razões
+`reconciled_*`; ela é idempotente, nunca cria uma nova autorização e, se o
+PSP não tiver registro, mantém o estado (`reconciled=false`).
 
 ### Estornos parciais
 
@@ -191,12 +216,17 @@ classe, isso será decidido em uma nova ADR.
    código define `status` diretamente.
 4. Estados terminais não saem do estado.
 5. A soma dos estornos confirmados não pode exceder o valor capturado.
-6. `(merchant_id, idempotency_key)` é único.
+6. `(merchant_id, operation, idempotency_key)` é único; a mesma chave do
+   cliente pode ser reutilizada em criação, captura e cancelamento.
 7. Mesma chave + mesmo payload retorna a mesma resposta com
    `Idempotent-Replayed: true`; mesma chave + payload diferente é conflito
    (HTTP 422 `idempotency_conflict`).
-8. Reserva da chave, pagamento, histórico e resposta são gravados na mesma
-   transação; falha em qualquer etapa desfaz a reserva.
+8. O fluxo que chama o PSP usa três passos: (tx1) reserva da chave +
+   pagamento `PENDING`, commitada antes da chamada; chamada HTTP **fora** de
+   transação, com chave de idempotência do PSP derivada do pagamento; (tx2)
+   aplicação do resultado + resposta final da idempotência. Se a tx2 falhar
+   depois que o PSP aprovou, o pagamento permanece `PENDING` e a conciliação
+   resolve — nunca se reautoriza às cegas.
 9. A partir da Fase 3, mudança de estado e evento no outbox são gravados na
    mesma transação.
 10. Nenhum dado de cartão real é persistido, logado ou emitido em evento.

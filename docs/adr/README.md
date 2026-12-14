@@ -16,6 +16,8 @@ e referencia o número antigo.
 | [0006](0006-maquina-de-estados-e-historico.md) | Máquina de estados, histórico e lock otimista | Aceita |
 | [0007](0007-autenticacao-por-api-key.md) | Autenticação por API key de comerciante e bootstrap admin | Aceita |
 | [0008](0008-integridade-sem-fk-entre-modulos.md) | Integridade referencial sem FK entre módulos | Aceita |
+| [0009](0009-porta-e-adaptador-do-psp.md) | Porta `PspGateway` e adaptador HTTP anti-corruption do PSP | Aceita |
+| [0010](0010-politica-de-resiliencia-do-psp.md) | Política de resiliência: timeouts, retry, circuit breaker e classificação do resultado | Aceita |
 
 ## Formato
 

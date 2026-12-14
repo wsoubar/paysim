@@ -1,4 +1,4 @@
-# Contrato HTTP — Fase 1
+# Contrato HTTP — Fase 2
 
 Base local: `http://localhost:8080`. Swagger UI em `/swagger-ui.html` e
 documento OpenAPI em `/v3/api-docs`.
@@ -32,15 +32,23 @@ A chave de admin **não** autentica rotas de comerciante e vice-versa.
 
 ## Idempotência
 
-`POST /v1/payments` exige o header `Idempotency-Key`:
+`POST /v1/payments`, `POST /v1/payments/{id}/capture` e
+`POST /v1/payments/{id}/cancel` exigem o header `Idempotency-Key`:
 
 - 1 a 255 caracteres do conjunto `[A-Za-z0-9._:-]`.
 - Mesma chave + mesmo corpo devolve a resposta original (status e corpo) com
-  `Idempotent-Replayed: true` e não cria outro pagamento.
+  `Idempotent-Replayed: true` e não repete o efeito (nem uma nova cobrança no
+  PSP).
 - Mesma chave + corpo diferente devolve `422 idempotency_conflict`.
-- Chaves são independentes por comerciante.
+- Chaves são independentes por comerciante **e por operação**: a mesma chave
+  pode ser usada na criação, na captura e no cancelamento.
+- Requisição concorrente com a mesma chave espera brevemente a primeira
+  terminar e devolve o replay; se ela não terminar a tempo, responde
+  `409 idempotency_in_progress`.
 - A chave expira em 24h por padrão (`PAYSIM_IDEMPOTENCY_TTL`).
 - Após expirar, a chave pode ser reutilizada, inclusive com outro corpo.
+- Erros de negócio e indisponibilidades não são cacheados: a reserva é
+  liberada e um novo retry com a mesma chave pode prosseguir.
 
 ## Endpoints
 
@@ -72,7 +80,18 @@ Erros: `400 validation_error`, `401 unauthorized`.
 
 ### POST /v1/payments
 
-Cria um pagamento `PENDING` para o comerciante autenticado.
+Cria um pagamento para o comerciante autenticado e o **autoriza no PSP de
+forma síncrona**. O pagamento nasce `PENDING` (reserva idempotente commitada
+antes da chamada), a chamada ao PSP acontece fora de transação de banco e o
+resultado é aplicado em seguida. A criação responde sempre `201` com o estado
+no corpo:
+
+| Resultado no PSP | `status` no corpo |
+| --- | --- |
+| Aprovado | `AUTHORIZED` (com `psp_reference`) |
+| Recusado | `DECLINED` (com `decline_code`) |
+| PSP comprovadamente não processou (4xx definitivo, connection refused, connect timeout, CB aberto sem tentativa indeterminada) | `FAILED` (com `last_psp_error`) |
+| Resultado desconhecido (read timeout/5xx após retries, resposta inválida) | `PENDING` (com `last_psp_error`), aguardando conciliação |
 
 Headers:
 
@@ -118,7 +137,10 @@ Resposta `201`:
   "method": "CARD",
   "payment_token": "tok_sim_abc123",
   "description": "Pedido 1234",
-  "status": "PENDING",
+  "status": "AUTHORIZED",
+  "psp_reference": "psp_...",
+  "decline_code": null,
+  "last_psp_error": null,
   "metadata": {
     "order_id": "1234"
   },
@@ -133,7 +155,42 @@ Replay devolve o mesmo corpo e status, com:
 Idempotent-Replayed: true
 ```
 
-Erros: `400`, `401`, `422 idempotency_conflict`.
+Erros: `400`, `401`, `409 idempotency_in_progress`,
+`422 idempotency_conflict`.
+
+### POST /v1/payments/{id}/capture
+
+Captura um pagamento `AUTHORIZED`. Exige `Idempotency-Key`.
+
+- `200` com o pagamento `CAPTURED` (ou replay idempotente).
+- `202` quando o resultado no PSP é desconhecido: o corpo é o pagamento no
+  estado atual (normalmente `AUTHORIZED`, com `last_psp_error`) e a captura
+  pode ser resolvida pela conciliação administrativa.
+- `409 invalid_transition` quando o pagamento não está `AUTHORIZED` com
+  referência no PSP (nenhuma chamada ao PSP é feita).
+- `422 psp_rejected` quando o PSP rejeita definitivamente a captura; o estado
+  não muda.
+- `503 psp_unavailable` quando está provado que o PSP não recebeu a captura
+  (CB aberto ou indisponível comprovado); o estado não muda e nada é
+  cacheado — um novo retry pode prosseguir.
+- `404 payment_not_found` para id inexistente ou de outro comerciante.
+
+Capturas concorrentes do mesmo pagamento resultam em uma única captura
+efetiva (lock otimista + chave derivada estável no PSP).
+
+### POST /v1/payments/{id}/cancel
+
+Cancela um pagamento `PENDING` ou `AUTHORIZED`. Exige `Idempotency-Key`.
+Corpo opcional: `{"reason": "..."}` (até 255 caracteres).
+
+- Pagamento `PENDING` **sem** referência no PSP é cancelado localmente, sem
+  chamar o PSP.
+- Nos demais casos o cancelamento vai ao PSP; sucesso responde `200` com o
+  pagamento `CANCELED`.
+- Resultado desconhecido: `202` com o estado atual. Rejeição definitiva do
+  PSP: `422 psp_rejected`. Indisponibilidade comprovada: `503 psp_unavailable`.
+- `409 invalid_transition` para estados que não admitem cancelamento
+  (ex.: `DECLINED`, `CAPTURED`, `CANCELED`).
 
 ### GET /v1/payments/{id}
 
