@@ -5,6 +5,9 @@ Projeto de estudo com uma API de pagamentos em monólito modular
 
 ## Ferramentas deste estudo
 
+O planejamento e a organização do desenvolvimento são feitos com o **Claude AI
+Web Free**; a execução das tarefas fica a cargo do **OpenCode**.
+
 Este projeto está sendo desenvolvido com o **OpenCode** utilizando **modelos
 free**. O primeiro modelo utilizado foi o **DeepSeek V4.1 Flash Free**.
 
