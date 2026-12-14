@@ -18,6 +18,12 @@ public record PaymentResponse(
         String paymentToken,
         String description,
         String status,
+        @Schema(description = "Referência da autorização no PSP, quando existir.")
+        String pspReference,
+        @Schema(description = "Código de recusa devolvido pelo PSP, quando houver.")
+        String declineCode,
+        @Schema(description = "Último erro de integração com o PSP, quando houver.")
+        String lastPspError,
         Map<String, Object> metadata,
         Instant createdAt,
         Instant updatedAt) {
@@ -32,6 +38,9 @@ public record PaymentResponse(
                 payment.getPaymentToken(),
                 payment.getDescription(),
                 payment.getStatus().name(),
+                payment.getPspReference(),
+                payment.getDeclineCode(),
+                payment.getLastPspError(),
                 payment.getMetadata(),
                 payment.getCreatedAt(),
                 payment.getUpdatedAt());

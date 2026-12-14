@@ -39,7 +39,7 @@ class PaymentConcurrencyIntegrationTest extends AbstractIntegrationTest {
         String paymentId = responses.get(0).json().get("id").asText();
         assertThat(responses).allSatisfy(response -> {
             assertThat(response.json().get("id").asText()).isEqualTo(paymentId);
-            assertThat(response.json().get("status").asText()).isEqualTo("PENDING");
+            assertThat(response.json().get("status").asText()).isEqualTo("AUTHORIZED");
         });
 
         Integer payments = jdbcTemplate.queryForObject(
@@ -60,7 +60,7 @@ class PaymentConcurrencyIntegrationTest extends AbstractIntegrationTest {
                 "select count(*) from payment_status_history where payment_id = ?",
                 Integer.class,
                 java.util.UUID.fromString(paymentId));
-        assertThat(historyRows).isEqualTo(1);
+        assertThat(historyRows).isEqualTo(2);
     }
 
     @Test

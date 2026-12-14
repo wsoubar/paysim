@@ -14,7 +14,7 @@ class FlywayMigrationTest extends AbstractIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"2", "3", "4"})
+    @ValueSource(strings = {"2", "3", "4", "5", "6"})
     void phaseOneMigrationsWereAppliedSuccessfully(String version) {
         assertApplied(version);
     }
@@ -25,10 +25,10 @@ class FlywayMigrationTest extends AbstractIntegrationTest {
                 "select count(*) from information_schema.tables "
                         + "where table_schema = 'public' "
                         + "and table_name in ('merchant', 'payment', "
-                        + "'payment_status_history', 'payment_idempotency_key')",
+                        + "'payment_status_history', 'payment_idempotency_key', 'payment_attempt')",
                 Integer.class);
 
-        assertThat(tables).isEqualTo(4);
+        assertThat(tables).isEqualTo(5);
     }
 
     @Test

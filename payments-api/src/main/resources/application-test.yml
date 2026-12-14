@@ -9,3 +9,19 @@ paysim:
     admin-api-key: test-admin-key
   idempotency:
     ttl: PT24H
+  psp:
+    connect-timeout: PT1S
+    read-timeout: PT0.5S
+    # Curto o suficiente para os testes e longo o suficiente para o PSP fake.
+    idempotency-wait: PT5S
+    retry:
+      max-attempts: 3
+      initial-backoff: PT0.01S
+      max-backoff: PT0.05S
+      jitter: 0.0
+    circuit-breaker:
+      sliding-window-size: 100
+      minimum-number-of-calls: 100
+      failure-rate-threshold: 99
+      wait-duration-in-open-state: PT1S
+      permitted-number-of-calls-in-half-open-state: 10

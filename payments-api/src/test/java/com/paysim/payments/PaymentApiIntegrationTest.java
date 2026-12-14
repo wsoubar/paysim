@@ -23,12 +23,13 @@ class PaymentApiIntegrationTest extends AbstractIntegrationTest {
                 idempotentHeaders(merchant.apiKey(), "create-1"));
 
         assertThat(created.status()).as(created.body()).isEqualTo(201);
-        assertThat(created.json().get("status").asText()).isEqualTo("PENDING");
+        assertThat(created.json().get("status").asText()).isEqualTo("AUTHORIZED");
         assertThat(created.json().get("amount_cents").asLong()).isEqualTo(12_990);
         assertThat(created.json().get("currency").asText()).isEqualTo("BRL");
         assertThat(created.json().get("method").asText()).isEqualTo("CARD");
         assertThat(created.json().get("payment_token").asText()).isEqualTo("tok_abc123");
         assertThat(created.json().get("merchant_id").asText()).isEqualTo(merchant.id().toString());
+        assertThat(created.json().get("psp_reference").asText()).isEqualTo(DEFAULT_PSP_REFERENCE);
         assertThat(created.header("Location")).endsWith(created.json().get("id").asText());
 
         String paymentId = created.json().get("id").asText();
@@ -42,7 +43,7 @@ class PaymentApiIntegrationTest extends AbstractIntegrationTest {
                 "select count(*) from payment_status_history where payment_id = ?",
                 Integer.class,
                 UUID.fromString(paymentId));
-        assertThat(history).isEqualTo(1);
+        assertThat(history).isEqualTo(2);
 
         Map<String, Object> first = jdbcTemplate.queryForMap(
                 "select from_status, to_status, reason from payment_status_history "
@@ -100,18 +101,11 @@ class PaymentApiIntegrationTest extends AbstractIntegrationTest {
 
         TestHttpClient.Response filtered = api.get(
                 "/v1/payments?status=AUTHORIZED", merchantHeaders(merchant.apiKey()));
-        assertThat(filtered.json().get("total_elements").asLong()).isZero();
+        assertThat(filtered.json().get("total_elements").asLong()).isEqualTo(3);
 
-        api.post(
-                "/v1/admin/payments/" + firstId + "/transitions",
-                "{\"status\":\"AUTHORIZED\",\"reason\":\"test filter\"}",
-                adminHeaders());
-
-        TestHttpClient.Response authorized = api.get(
-                "/v1/payments?status=AUTHORIZED", merchantHeaders(merchant.apiKey()));
-        assertThat(authorized.json().get("total_elements").asLong()).isEqualTo(1);
-        assertThat(authorized.json().get("items").get(0).get("id").asText())
-                .isEqualTo(firstId);
+        TestHttpClient.Response declinedFilter = api.get(
+                "/v1/payments?status=DECLINED", merchantHeaders(merchant.apiKey()));
+        assertThat(declinedFilter.json().get("total_elements").asLong()).isZero();
 
         TestHttpClient.Response future = api.get(
                 "/v1/payments?from=" + Instant.now().plusSeconds(3600),

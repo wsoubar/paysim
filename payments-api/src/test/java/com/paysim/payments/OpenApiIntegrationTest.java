@@ -22,7 +22,7 @@ class OpenApiIntegrationTest extends AbstractIntegrationTest {
                 .contains("\"/v1/payments\"")
                 .contains("\"/v1/payments/{id}\"")
                 .contains("\"/v1/admin/merchants\"")
-                .contains("\"/v1/admin/payments/{id}/transitions\"")
+                .contains("\"/v1/admin/payments/{id}/reconcile\"")
                 .contains("\"merchantApiKey\"")
                 .contains("\"adminApiKey\"")
                 .contains("\"PaymentResponse\"");

@@ -52,7 +52,7 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
 
         assertThat(paymentCount(merchant.id())).isEqualTo(1);
         assertThat(idempotencyCount(merchant.id(), key)).isEqualTo(1);
-        assertThat(historyCount(first.json().get("id").asText())).isEqualTo(1);
+        assertThat(historyCount(first.json().get("id").asText())).isEqualTo(2);
     }
 
     @Test
@@ -192,12 +192,13 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
                     key,
                     "CREATE_PAYMENT",
                     "a".repeat(64),
+                    UUID.randomUUID(),
                     now,
                     now.plusSeconds(3_600));
             throw new IllegalStateException("simulated failure after reservation");
         })).isInstanceOf(IllegalStateException.class);
 
-        assertThat(idempotencyStore.find(merchant.id(), key)).isEmpty();
+        assertThat(idempotencyStore.find(merchant.id(), "CREATE_PAYMENT", key)).isEmpty();
         assertThat(paymentCount(merchant.id())).isZero();
 
         TestHttpClient.Response retry = api.post(

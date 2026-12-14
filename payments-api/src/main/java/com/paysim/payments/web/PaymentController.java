@@ -29,6 +29,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.paysim.merchants.api.MerchantPrincipal;
+import com.paysim.payments.api.CancelPaymentRequest;
 import com.paysim.payments.api.CreatePaymentRequest;
 import com.paysim.payments.api.PaymentResponse;
 import com.paysim.payments.application.IdempotentResponse;
@@ -61,11 +62,15 @@ public class PaymentController {
 
     @PostMapping
     @Operation(
-            summary = "Cria um pagamento PENDING",
+            summary = "Cria um pagamento e tenta autorizá-lo no PSP",
             description = """
                     Exige o header Idempotency-Key. Mesma chave + mesmo corpo devolve a
                     resposta original com Idempotent-Replayed: true; mesma chave + corpo
-                    diferente devolve 422 idempotency_conflict.
+                    diferente devolve 422 idempotency_conflict. O pagamento nasce
+                    PENDING e é autorizado de forma síncrona: aprovação vira AUTHORIZED,
+                    recusa vira DECLINED e falha definitiva vira FAILED, sempre com 201 e
+                    o estado no corpo. Resultado desconhecido mantém PENDING para
+                    conciliação.
                     """)
     @Parameter(name = "Idempotency-Key", in = ParameterIn.HEADER, required = true,
             description = "Chave de idempotência, 1-255 caracteres [A-Za-z0-9._:-].")
@@ -83,17 +88,62 @@ public class PaymentController {
         IdempotentResponse result =
                 paymentService.create(principal.merchantId(), idempotencyKey, request);
 
-        ResponseEntity.BodyBuilder builder = ResponseEntity
-                .status(result.status())
-                .contentType(MediaType.APPLICATION_JSON);
+        return respond(result, true);
+    }
 
-        if (result.replayed()) {
-            builder.header("Idempotent-Replayed", "true");
-        } else if (result.paymentId() != null) {
-            builder.location(URI.create("/v1/payments/" + result.paymentId()));
-        }
+    @PostMapping("/{id}/capture")
+    @Operation(
+            summary = "Captura um pagamento autorizado",
+            description = """
+                    Exige Idempotency-Key. Só um pagamento AUTHORIZED pode ser capturado.
+                    Rejeição definitiva do PSP devolve 422 psp_rejected; resultado
+                    desconhecido devolve 202 com o estado atual para conciliação.
+                    """)
+    @Parameter(name = "Idempotency-Key", in = ParameterIn.HEADER, required = true,
+            description = "Chave de idempotência, 1-255 caracteres [A-Za-z0-9._:-].")
+    @ApiResponse(responseCode = "200", description = "Pagamento capturado ou replay idempotente",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(implementation = PaymentResponse.class)))
+    @ApiResponse(responseCode = "202", description = "Resultado desconhecido; pagamento aguardando conciliação")
+    @ApiResponse(responseCode = "409", description = "Transição local inválida")
+    @ApiResponse(responseCode = "422", description = "Captura rejeitada pelo PSP")
+    @ApiResponse(responseCode = "503", description = "PSP indisponível; captura não enviada")
+    public ResponseEntity<String> capture(
+            @RequestAttribute(MerchantPrincipal.REQUEST_ATTRIBUTE) MerchantPrincipal principal,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @PathVariable java.util.UUID id) {
 
-        return builder.body(result.body());
+        return respond(
+                paymentService.capture(principal.merchantId(), id, idempotencyKey), false);
+    }
+
+    @PostMapping("/{id}/cancel")
+    @Operation(
+            summary = "Cancela um pagamento PENDING ou AUTHORIZED",
+            description = """
+                    Exige Idempotency-Key. Pagamentos PENDING sem referência no PSP são
+                    cancelados localmente; os demais têm o cancelamento enviado ao PSP.
+                    Rejeição definitiva do PSP devolve 422 psp_rejected; resultado
+                    desconhecido devolve 202 com o estado atual.
+                    """)
+    @Parameter(name = "Idempotency-Key", in = ParameterIn.HEADER, required = true,
+            description = "Chave de idempotência, 1-255 caracteres [A-Za-z0-9._:-].")
+    @ApiResponse(responseCode = "200", description = "Pagamento cancelado ou replay idempotente",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(implementation = PaymentResponse.class)))
+    @ApiResponse(responseCode = "202", description = "Resultado desconhecido; pagamento aguardando conciliação")
+    @ApiResponse(responseCode = "409", description = "Transição local inválida")
+    @ApiResponse(responseCode = "422", description = "Cancelamento rejeitado pelo PSP")
+    @ApiResponse(responseCode = "503", description = "PSP indisponível; cancelamento não enviado")
+    public ResponseEntity<String> cancel(
+            @RequestAttribute(MerchantPrincipal.REQUEST_ATTRIBUTE) MerchantPrincipal principal,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @PathVariable java.util.UUID id,
+            @RequestBody(required = false) @Valid CancelPaymentRequest request) {
+
+        return respond(
+                paymentService.cancel(principal.merchantId(), id, idempotencyKey, request),
+                false);
     }
 
     @GetMapping("/{id}")
@@ -148,5 +198,20 @@ public class PaymentController {
                 result.getSize(),
                 result.getTotalElements(),
                 result.getTotalPages());
+    }
+
+    private static ResponseEntity<String> respond(
+            IdempotentResponse result, boolean includeLocation) {
+        ResponseEntity.BodyBuilder builder = ResponseEntity
+                .status(result.status())
+                .contentType(MediaType.APPLICATION_JSON);
+
+        if (result.replayed()) {
+            builder.header("Idempotent-Replayed", "true");
+        } else if (includeLocation && result.paymentId() != null) {
+            builder.location(URI.create("/v1/payments/" + result.paymentId()));
+        }
+
+        return builder.body(result.body());
     }
 }

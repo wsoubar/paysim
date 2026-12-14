@@ -179,6 +179,7 @@ public class ApiExceptionHandler {
             case NOT_FOUND -> "Not found";
             case CONFLICT -> "Conflict";
             case UNPROCESSABLE_ENTITY -> "Unprocessable entity";
+            case SERVICE_UNAVAILABLE -> "Service unavailable";
             default -> status.getReasonPhrase();
         };
     }

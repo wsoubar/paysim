@@ -8,30 +8,22 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import jakarta.validation.Valid;
 
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.paysim.payments.api.PaymentResponse;
-import com.paysim.payments.api.TransitionRequest;
+import com.paysim.payments.api.ReconcileResponse;
 import com.paysim.payments.application.PaymentApplicationService;
 
 /**
- * Comando administrativo de transição de estado.
- *
- * <p><strong>Simulação temporária da Fase 1.</strong> Este endpoint existe
- * apenas para exercitar a máquina de estados sem PSP. Na Fase 2 ele será
- * removido, pois os estados passarão a ser decididos pelo resultado do
- * {@code psp-simulator}.</p>
+ * Comandos administrativos de pagamento.
  */
 @RestController
 @RequestMapping("/v1/admin/payments")
-@Tag(name = "Payments (admin — simulação Fase 1)")
+@Tag(name = "Payments (admin)")
 @SecurityRequirement(name = "adminApiKey")
 public class PaymentAdminController {
 
@@ -41,20 +33,20 @@ public class PaymentAdminController {
         this.paymentService = paymentService;
     }
 
-    @PostMapping("/{id}/transitions")
+    @PostMapping("/{id}/reconcile")
     @Operation(
-            summary = "Aplica uma transição de estado (simulação da Fase 1)",
+            summary = "Concilia um pagamento com o PSP",
             description = """
-                    Endpoint temporário e operacional. Não é exposto ao comerciante.
-                    Será removido na Fase 2, quando o PSP decidir os estados.
+                    Consulta o PSP pela referência externa (o id do pagamento) e aplica
+                    o estado encontrado. É idempotente: se o pagamento já estiver
+                    resolvido, devolve o estado atual com `reconciled=false`. Não cria
+                    uma nova autorização.
                     """)
-    @ApiResponse(responseCode = "200", description = "Transição aplicada",
+    @ApiResponse(responseCode = "200", description = "Pagamento após a conciliação",
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
-                    schema = @Schema(implementation = PaymentResponse.class)))
+                    schema = @Schema(implementation = ReconcileResponse.class)))
     @ApiResponse(responseCode = "404", description = "Pagamento não encontrado")
-    @ApiResponse(responseCode = "409", description = "Transição inválida")
-    public PaymentResponse transition(
-            @PathVariable UUID id, @Valid @RequestBody TransitionRequest request) {
-        return paymentService.transition(id, request.status(), request.reason());
+    public ReconcileResponse reconcile(@PathVariable UUID id) {
+        return paymentService.reconcile(id);
     }
 }

@@ -3,6 +3,8 @@ package com.paysim;
 import java.util.Map;
 import java.util.UUID;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -15,21 +17,28 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import com.paysim.support.TestHttpClient;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Base para testes de integração que precisam de um PostgreSQL real e da
- * aplicação HTTP em uma porta aleatória.
+ * Base para testes de integração que precisam de um PostgreSQL real, da
+ * aplicação HTTP em uma porta aleatória e de um PSP controlável.
  *
  * <p>O container é iniciado uma única vez por JVM de testes e compartilhado
- * entre as classes. As propriedades de conexão sobrescrevem o datasource do
- * perfil {@code test}.</p>
+ * entre as classes. O PSP é um WireMock compartilhado: cada teste parte de
+ * stubs padrão (autorização aprovada, captura e cancelamento aceitos) e pode
+ * adicionar stubs específicos com prioridade maior.</p>
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
 public abstract class AbstractIntegrationTest {
 
     protected static final String ADMIN_API_KEY = "test-admin-key";
+    protected static final String DEFAULT_PSP_REFERENCE = "psp_test_auth";
 
     private static final PostgreSQLContainer POSTGRES =
             new PostgreSQLContainer("postgres:18-alpine")
@@ -37,8 +46,12 @@ public abstract class AbstractIntegrationTest {
                     .withUsername("pag")
                     .withPassword("pag");
 
+    protected static final WireMockServer PSP =
+            new WireMockServer(WireMockConfiguration.options().dynamicPort());
+
     static {
         POSTGRES.start();
+        PSP.start();
     }
 
     @LocalServerPort
@@ -54,11 +67,43 @@ public abstract class AbstractIntegrationTest {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("paysim.psp.base-url", PSP::baseUrl);
     }
 
     @BeforeEach
     void initializeHttpClient() {
+        PSP.resetAll();
+        PSP.stubFor(post(urlEqualTo("/psp/v1/authorizations"))
+                .atPriority(10)
+                .willReturn(json(201, authorizationBody("AUTHORIZED", null))));
+        PSP.stubFor(post(urlPathMatching("/psp/v1/authorizations/[^/]+/captures"))
+                .atPriority(10)
+                .willReturn(json(200, authorizationBody("CAPTURED", null))));
+        PSP.stubFor(post(urlPathMatching("/psp/v1/authorizations/[^/]+/cancellations"))
+                .atPriority(10)
+                .willReturn(json(200, authorizationBody("CANCELED", null))));
+        PSP.stubFor(get(urlPathMatching("/psp/v1/authorizations/by-reference/.*"))
+                .atPriority(10)
+                .willReturn(aResponse().withStatus(404)));
         api = new TestHttpClient(port);
+    }
+
+    protected static String authorizationBody(String status, String declineCode) {
+        String decline = declineCode == null
+                ? ""
+                : ",\"decline_code\":\"" + declineCode + "\"";
+        return """
+                {"psp_reference":"%s","status":"%s","amount_cents":1000,
+                 "currency":"BRL","reference":"payment-test"%s}
+                """.formatted(DEFAULT_PSP_REFERENCE, status, decline);
+    }
+
+    protected static com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder json(
+            int status, String body) {
+        return aResponse()
+                .withStatus(status)
+                .withHeader("Content-Type", "application/json")
+                .withBody(body);
     }
 
     protected CreatedMerchant createMerchant(String name) {

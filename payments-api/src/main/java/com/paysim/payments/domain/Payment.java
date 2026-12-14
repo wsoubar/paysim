@@ -67,6 +67,15 @@ public class Payment {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    @Column(name = "psp_reference", length = 64)
+    private String pspReference;
+
+    @Column(name = "decline_code", length = 64)
+    private String declineCode;
+
+    @Column(name = "last_psp_error", length = 64)
+    private String lastPspError;
+
     @Version
     @Column(nullable = false)
     private long version;
@@ -84,8 +93,30 @@ public class Payment {
             String description,
             Map<String, Object> metadata,
             Instant now) {
+        return createWithId(
+                UUID.randomUUID(),
+                merchantId,
+                amountCents,
+                currency,
+                method,
+                paymentToken,
+                description,
+                metadata,
+                now);
+    }
+
+    public static Payment createWithId(
+            UUID id,
+            UUID merchantId,
+            long amountCents,
+            Currency currency,
+            PaymentMethod method,
+            String paymentToken,
+            String description,
+            Map<String, Object> metadata,
+            Instant now) {
         Payment payment = new Payment();
-        payment.id = UUID.randomUUID();
+        payment.id = Objects.requireNonNull(id, "id");
         payment.merchantId = Objects.requireNonNull(merchantId, "merchantId");
         payment.amountCents = amountCents;
         payment.currency = Objects.requireNonNull(currency, "currency");
@@ -108,6 +139,30 @@ public class Payment {
         }
         this.status = target;
         this.updatedAt = Objects.requireNonNull(now, "now");
+    }
+
+    /**
+     * Guarda a referência externa do PSP. Não altera o estado por si só.
+     */
+    public void assignPspReference(String pspReference) {
+        this.pspReference = pspReference;
+    }
+
+    public void assignDeclineCode(String declineCode) {
+        this.declineCode = declineCode;
+    }
+
+    /**
+     * Registra o último erro de integração sem mudar o estado. Usado quando o
+     * resultado é desconhecido e o pagamento permanece aguardando conciliação.
+     */
+    public void recordPspError(String code, Instant now) {
+        this.lastPspError = code;
+        this.updatedAt = Objects.requireNonNull(now, "now");
+    }
+
+    public void clearPspError() {
+        this.lastPspError = null;
     }
 
     public UUID getId() {
@@ -154,6 +209,18 @@ public class Payment {
 
     public Instant getUpdatedAt() {
         return updatedAt;
+    }
+
+    public String getPspReference() {
+        return pspReference;
+    }
+
+    public String getDeclineCode() {
+        return declineCode;
+    }
+
+    public String getLastPspError() {
+        return lastPspError;
     }
 
     public long getVersion() {
