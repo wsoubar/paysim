@@ -1,6 +1,6 @@
 COMPOSE := docker compose --profile core
 
-.PHONY: help env up down build test e2e logs ps clean
+.PHONY: help env up down build test e2e chaos logs ps clean
 
 help:
 	@echo "Atalhos disponíveis:"
@@ -9,6 +9,7 @@ help:
 	@echo "  make build  - compila os dois projetos Maven (sem testes)"
 	@echo "  make test   - roda os testes dos dois projetos (inclui Testcontainers)"
 	@echo "  make e2e    - sobe o stack e exercita os cenários do PSP via curl (requer jq)"
+	@echo "  make chaos  - pausa/restaura Redpanda e valida convergência de autorizações (requer curl, jq e Docker)"
 	@echo "  make logs   - acompanha os logs dos containers"
 	@echo "  make ps     - mostra o status dos containers"
 	@echo "  make clean  - limpa os builds Maven"
@@ -33,6 +34,9 @@ test:
 e2e: up
 	$(COMPOSE) restart payments-api psp-simulator
 	./scripts/e2e.sh
+
+chaos: up
+	./scripts/chaos.sh
 
 logs:
 	$(COMPOSE) logs -f

@@ -1,6 +1,6 @@
 # Andamento da Fase 3A
 
-- Estado atual — **etapas 1 a 3 concluídas**.
+- Estado atual — **etapas 1 a 3 e subtarefa 4.1 concluídas**.
 - Base da 3.3 — commit `71d58dc` em `main`, fechamento da 3.2.
 - Próxima subtarefa — **4.1**, teste de recuperação após queda do broker.
 - Validações da retomada — 1.4 validada: `docs/EVENTS.md` publicado a partir
@@ -17,12 +17,33 @@
 | 1. Outbox e broker | Concluída | 1.1: `V7__outbox_event` e eventos na tx das transições, com commit/rollback verdes. 1.2: Redpanda v26.3.2 no `core`, Spring Kafka, tópicos (3 partições, RF1, chave `payment_id`), ADR-0011. 1.3: relay em lotes (cabeça por pagamento + lease V8), `acks=all`/idempotente, `published_at` só após ACK, com testes de recuperação e concorrência. 1.4: `docs/EVENTS.md` com envelope/tópicos/chave/versionamento/gatilhos/garantias, conferido no JSON real; `make e2e` 9/9 e eventos publicados (ver checkpoint). |
 | 2. Autorização assíncrona | Concluída | 2.1 e 2.2 validadas com PostgreSQL e Redpanda. 2.3 atualizou OpenAPI, documentação e E2E. |
 | 3. Duplicatas, falhas e conciliação | Concluída | 3.1, 3.2 e 3.3 validadas com PostgreSQL e Redpanda. |
-| 4. Recuperação integrada e revisão | Pendente | |
+| 4. Recuperação integrada e revisão | Em andamento | 4.1 validada com Redpanda real por `make chaos`; 4.2 pendente. |
 
 ## Último checkpoint
 
 Preencha ou atualize antes de editar e depois de cada avanço verificável.
 Registre o último comando concluído e o próximo comando independente.
+
+- Subtarefa e estado — **4.1 concluída**. `make chaos` chama
+  `scripts/chaos.sh`, que cria lote isolado de seis pagamentos, pausa
+  Redpanda antes da publicação dos comandos, confirma que o simulador não
+  recebeu chamadas durante a indisponibilidade, retoma o broker e aguarda
+  todos os pagamentos convergirem para `AUTHORIZED`.
+- Segurança do cenário — nenhum reset do banco, simulador ou volumes. O
+  script cria comerciante e pagamentos novos identificados por execução;
+  o `trap` restaura Redpanda também em falha ou interrupção.
+- Evidência — primeira execução escalonada detectou incompatibilidade de
+  nomes JSON (o simulador publica `idempotency_key`/`psp_reference` em
+  snake_case); corrigida a verificação. A execução final de `make chaos`
+  pausou e retomou Redpanda e concluiu `CHAOS OK: 6/6 pagamentos AUTHORIZED`.
+  Na execução final, cada pagamento teve uma chamada registrada; a validação
+  distingue número de chamadas, chaves idempotentes distintas e
+  `psp_reference` efetivas distintas para reconhecer retries sem contar uma
+  autorização repetida. Consulta direta
+  `/psp/v1/authorizations/by-reference/{paymentId}` confirmou cada autorização.
+  `bash -n scripts/chaos.sh` e `git diff --check` passaram. O JSON do simulador
+  usa o campo `status` para o HTTP status; o script consulta esse nome real.
+- Próxima ação — aguardar autorização para a revisão 4.2; não iniciada.
 
 - Subtarefa e estado — **3.3 concluída**. A varredura percorre pagamentos
   `PENDING` antigos em lotes e reaproveita a conciliação administrativa.
