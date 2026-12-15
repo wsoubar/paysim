@@ -162,6 +162,27 @@ Regras práticas:
 - [ ] Documentação e ADR atualizados quando aplicável.
 - [ ] Nenhum segredo ou `.env` versionado.
 
+## Eficiência de tokens e delegação
+
+- Use o plano da fase e o registro de andamento como fonte de contexto.
+  Abra o `AGENTS.md`, a subtarefa atual e os arquivos diretamente afetados.
+  Consulte outras referências conforme precisar confirmar um contrato,
+  uma dependência ou uma decisão.
+- Divida a implementação em tarefas pequenas, com um resultado verificável
+  e arquivos claramente atribuídos. Use `pag_luna` e outros agentes com o
+  modelo `gpt-6-luna` para executar essas tarefas. Delegue em paralelo
+  apenas frentes com edições independentes.
+- Na instrução de cada agente, informe sua especialidade, a subtarefa,
+  os arquivos sob sua responsabilidade, os contratos compartilhados,
+  o teste esperado e o ponto de parada. Use especialistas em aplicação e
+  persistência, mensageria, testes ou documentação conforme a entrega.
+- Faça buscas pontuais com `rg`. Em comandos longos, preserve a saída em
+  log e leia primeiro o resultado e os trechos relevantes. Antes de
+  repetir um comando demorado, verifique se a execução anterior terminou.
+- Registre evidências e o próximo passo no checkpoint. O agente principal
+  revisa e integra as frentes e roda as validações da etapa. A economia de
+  contexto não reduz os critérios de aceite nem autoriza pular testes.
+
 ## Links
 
 - [Arquitetura](docs/ARCHITECTURE.md)
