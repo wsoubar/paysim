@@ -21,6 +21,7 @@ e referencia o número antigo.
 | [0011](0011-broker-redpanda-single-node.md) | Broker de eventos: Redpanda single-node com Spring Kafka | Aceita |
 | [0012](0012-cancelamento-de-autorizacao-pendente.md) | Cancelamento aguarda resolução da autorização assíncrona | Aceita |
 | [0013](0013-autorizacao-assincrona-e-consumo.md) | Autorização assíncrona e consumo idempotente | Aceita |
+| [0014](0014-contrato-de-webhooks.md) | Contrato de webhooks de entrada e saída | Proposta |
 
 ## Formato
 
