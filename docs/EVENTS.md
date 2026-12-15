@@ -10,6 +10,7 @@ publicado pelo relay e chama o PSP com a chave estável `auth-{paymentId}`.
 | Tópico | Uso | Chave | Estado |
 | --- | --- | --- | --- |
 | `payments.authorization-requests` | Comandos de autorização para o worker | `payment_id` como string | Implementado |
+| `payments.authorization-requests.DLT` | Comandos de autorização que falharam no consumidor | Chave original | Implementado |
 | `payments.events` | Eventos de resultado publicados pelo relay do outbox | `payment_id` como string | Implementado |
 
 Os tópicos são criados pela aplicação com três partições e fator de replicação 1, adequado ao broker local single-node. Kafka mantém mensagens de uma chave na mesma partição e na ordem de chegada ao broker. A garantia de ordem do produtor é reforçada pelo relay: ele só reivindica a cabeça não publicada de cada pagamento, inclusive durante retentativas concorrentes.
@@ -100,8 +101,27 @@ reentrega após o commit pode ser confirmada sem nova autorização. Se o PSP
 já respondeu, mas a transação local falhar, a nova tentativa usa a mesma
 chave `auth-{paymentId}`. O listener usa confirmação por registro após
 retornar do processamento. Um resultado indeterminado mantém o pagamento
-`PENDING` sem marcar o comando como processado. Backoff e DLT ficam para
-a subtarefa 3.2.
+`PENDING` sem marcar o comando como processado.
+
+## Retentativas e DLT
+
+O consumidor faz uma tentativa inicial e até duas retentativas por padrão,
+com backoff de 100 ms e 200 ms. Essas tentativas são do consumidor Kafka.
+Cada chamada ao PSP continua usando a política do gateway e a mesma chave
+de idempotência.
+
+Envelopes inválidos vão direto para `payments.authorization-requests.DLT`.
+Falhas operacionais e resultados indeterminados vão para a DLT após
+esgotarem as retentativas. A DLT conserva a chave, a partição e o payload
+originais, além de metadados de origem e da falha nos headers Kafka.
+O offset de origem só avança após a confirmação do envio para a DLT.
+Se o envio falhar, o registro fica elegível a nova tentativa. Pagamentos
+com resultado indeterminado seguem `PENDING` e podem ser conciliados.
+
+As propriedades de backoff são `paysim.kafka.authorization.retry.max-retries`,
+`initial-interval-ms` e `max-interval-ms` sob o mesmo prefixo. A propriedade
+`paysim.kafka.authorization.dlt-send-timeout` configura o tempo de espera
+pela confirmação da DLT, sujeito ao prazo de entrega do produtor Kafka.
 
 A primeira publicação de cada evento segue a ordem do outbox por pagamento. A cabeça pendente bloqueia eventos posteriores do mesmo pagamento durante falhas e retentativas. A chave `payment_id` direciona essas mensagens para a mesma partição. Uma duplicata pode chegar depois de um evento mais recente. Mensagens de pagamentos diferentes podem se intercalar.
 

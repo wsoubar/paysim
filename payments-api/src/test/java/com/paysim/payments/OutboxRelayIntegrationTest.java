@@ -2,6 +2,7 @@ package com.paysim.payments;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.KafkaHeaders;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.DockerClientFactory;
@@ -44,6 +46,7 @@ import com.paysim.support.TestHttpClient;
 import tools.jackson.databind.ObjectMapper;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -169,6 +172,90 @@ class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
                 Integer.class, envelope)).isEqualTo(1);
         PSP.verify(1, postRequestedFor(urlEqualTo("/psp/v1/authorizations"))
                 .withHeader("Idempotency-Key", equalTo("auth-" + paymentId)));
+    }
+
+    @Test
+    void sendsMalformedCommandToDltAndAuthorizesNextCommandOnSamePartition() throws Exception {
+        CreatedMerchant merchant = createMerchant("Comando inválido via Kafka");
+        TestHttpClient.Response created = api.post("/v1/payments",
+                paymentBody(1_000, "tok_kafka_after_poison"),
+                idempotentHeaders(merchant.apiKey(), "after-poison"));
+        assertThat(created.status()).as(created.body()).isEqualTo(202);
+        UUID paymentId = UUID.fromString(created.json().get("id").asText());
+        String key = paymentId.toString();
+        String malformedCommand = "{broken";
+        String topic = PaymentKafkaTopicsConfiguration.AUTHORIZATION_REQUESTS_TOPIC;
+        var poison = kafkaTemplate.send(topic, key, malformedCommand)
+                .get(5, TimeUnit.SECONDS).getRecordMetadata();
+
+        assertThat(relay.publishBatch()).isEqualTo(1);
+
+        ConsumerRecord<String, String> deadLetter = readDeadLetter(poison.partition(), key);
+        assertThat(deadLetter.value()).isEqualTo(malformedCommand);
+        assertThat(ByteBuffer.wrap(deadLetter.headers()
+                .lastHeader(KafkaHeaders.DLT_ORIGINAL_OFFSET).value()).getLong())
+                .isEqualTo(poison.offset());
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                assertThat(jdbcTemplate.queryForObject(
+                        "select status from payment where id = ?", String.class, paymentId))
+                        .isEqualTo("AUTHORIZED"));
+        PSP.verify(1, postRequestedFor(urlEqualTo("/psp/v1/authorizations"))
+                .withHeader("Idempotency-Key", equalTo("auth-" + paymentId)));
+    }
+
+    private ConsumerRecord<String, String> readDeadLetter(int partition, String key) {
+        Map<String, Object> properties = Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:" + REDPANDA_PORT,
+                ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+                ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+        TopicPartition dlt = new TopicPartition("payments.authorization-requests.DLT", partition);
+        Instant deadline = Instant.now().plusSeconds(15);
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(properties)) {
+            consumer.assign(List.of(dlt));
+            consumer.seekToBeginning(List.of(dlt));
+            while (Instant.now().isBefore(deadline)) {
+                for (ConsumerRecord<String, String> record : consumer.poll(Duration.ofMillis(500))) {
+                    if (key.equals(record.key())) {
+                        return record;
+                    }
+                }
+            }
+        }
+        throw new AssertionError("No DLT record found for " + key);
+    }
+
+    @Test
+    void sendsIndeterminateAuthorizationToDltAfterRetriesAndKeepsPaymentPending() throws Exception {
+        CreatedMerchant merchant = createMerchant("Resultado incerto via Kafka");
+        TestHttpClient.Response created = api.post("/v1/payments",
+                paymentBody(1_000, "tok_kafka_indeterminate"),
+                idempotentHeaders(merchant.apiKey(), "kafka-indeterminate"));
+        assertThat(created.status()).as(created.body()).isEqualTo(202);
+        UUID paymentId = UUID.fromString(created.json().get("id").asText());
+        String pspKey = "auth-" + paymentId;
+        PSP.stubFor(post(urlEqualTo("/psp/v1/authorizations"))
+                .withHeader("Idempotency-Key", equalTo(pspKey))
+                .atPriority(1)
+                .willReturn(json(201, authorizationBody("CAPTURED", null))));
+        String envelope = jdbcTemplate.queryForObject(
+                "select payload::text from outbox_event where aggregate_id = ? "
+                        + "and event_type = 'payment.authorization_requested'",
+                String.class, paymentId);
+        String topic = PaymentKafkaTopicsConfiguration.AUTHORIZATION_REQUESTS_TOPIC;
+        var original = kafkaTemplate.send(topic, paymentId.toString(), envelope)
+                .get(5, TimeUnit.SECONDS).getRecordMetadata();
+
+        ConsumerRecord<String, String> deadLetter = readDeadLetter(original.partition(), paymentId.toString());
+        assertThat(deadLetter.value()).isEqualTo(envelope);
+        PSP.verify(3, postRequestedFor(urlEqualTo("/psp/v1/authorizations"))
+                .withHeader("Idempotency-Key", equalTo(pspKey)));
+        assertThat(jdbcTemplate.queryForMap("select status, last_psp_error from payment where id = ?", paymentId))
+                .containsEntry("status", "PENDING")
+                .containsEntry("last_psp_error", "unexpected_psp_status");
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from payment_processed_event where event_id = (?::jsonb->>'event_id')::uuid",
+                Integer.class, envelope)).isZero();
     }
 
     @Test

@@ -24,6 +24,9 @@ public class PaymentKafkaTopicsConfiguration {
 
     public static final String AUTHORIZATION_REQUESTS_TOPIC = "payments.authorization-requests";
 
+    public static final String AUTHORIZATION_REQUESTS_DLT_TOPIC =
+            AUTHORIZATION_REQUESTS_TOPIC + ".DLT";
+
     public static final String EVENTS_TOPIC = "payments.events";
 
     static final int PARTITIONS = 3;
@@ -33,6 +36,14 @@ public class PaymentKafkaTopicsConfiguration {
     @Bean
     NewTopic authorizationRequestsTopic() {
         return TopicBuilder.name(AUTHORIZATION_REQUESTS_TOPIC)
+                .partitions(PARTITIONS)
+                .replicas(REPLICATION_FACTOR)
+                .build();
+    }
+
+    @Bean
+    NewTopic authorizationRequestsDltTopic() {
+        return TopicBuilder.name(AUTHORIZATION_REQUESTS_DLT_TOPIC)
                 .partitions(PARTITIONS)
                 .replicas(REPLICATION_FACTOR)
                 .build();

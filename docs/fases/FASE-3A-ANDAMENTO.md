@@ -1,8 +1,8 @@
 # Andamento da Fase 3A
 
 - Estado atual — **etapa 2 concluída, etapa 3 em andamento**.
-- Base da 3.1 — commit `602fa6a` em `main`, fechamento da 2.3.
-- Próxima subtarefa — **3.2**, retentativas Kafka e DLT.
+- Base da 3.2 — commit `b3c7d37` em `main`, fechamento da 3.1.
+- Próxima subtarefa — **3.3**, varredura para conciliação automática.
 - Validações da retomada — 1.4 validada: `docs/EVENTS.md` publicado a partir
   do código e conferido contra envelopes reais; `make e2e` reexecutado com
   Redpanda e relay no Compose, **9/9 cenários, E2E OK**; os cinco tipos de
@@ -16,13 +16,31 @@
 | 0. Conferir a base | Concluída | 0.1 `make test` verde (146+18); 0.2 `make e2e` 9/9; 0.3 mapeada (ver checkpoint). |
 | 1. Outbox e broker | Concluída | 1.1: `V7__outbox_event` e eventos na tx das transições, com commit/rollback verdes. 1.2: Redpanda v26.3.2 no `core`, Spring Kafka, tópicos (3 partições, RF1, chave `payment_id`), ADR-0011. 1.3: relay em lotes (cabeça por pagamento + lease V8), `acks=all`/idempotente, `published_at` só após ACK, com testes de recuperação e concorrência. 1.4: `docs/EVENTS.md` com envelope/tópicos/chave/versionamento/gatilhos/garantias, conferido no JSON real; `make e2e` 9/9 e eventos publicados (ver checkpoint). |
 | 2. Autorização assíncrona | Concluída | 2.1 e 2.2 validadas com PostgreSQL e Redpanda. 2.3 atualizou OpenAPI, documentação e E2E. |
-| 3. Duplicatas, falhas e conciliação | Em andamento | 3.1 validada com PostgreSQL e Redpanda. 3.2 e 3.3 pendentes. |
+| 3. Duplicatas, falhas e conciliação | Em andamento | 3.1 e 3.2 concluídas. 3.3 pendente. |
 | 4. Recuperação integrada e revisão | Pendente | |
 
 ## Último checkpoint
 
 Preencha ou atualize antes de editar e depois de cada avanço verificável.
 Registre o último comando concluído e o próximo comando independente.
+
+- Subtarefa e estado — **3.2 concluída**. O consumidor envia envelopes
+  inválidos imediatamente para `payments.authorization-requests.DLT`.
+  Falhas operacionais e resultados indeterminados têm duas retentativas
+  por padrão, com backoff de 100 ms e 200 ms. Caso se esgotem, a DLT
+  preserva a partição original e o offset avança após confirmação do envio.
+- Validação — `mvn -B clean verify` em `payments-api/` e `mvn -B verify`
+  em `psp-simulator/` passaram com **164 + 18 testes**, sem falhas, erros
+  ou testes pulados. Com Redpanda real, a mensagem inválida foi para a DLT e
+  a seguinte na mesma partição foi processada. O comando indeterminado
+  chegou à DLT após três tentativas e manteve o pagamento `PENDING`,
+  sem marcador de processamento. `make e2e` passou nos **10 cenários**.
+  A primeira execução incremental perdeu uma classe gerada de teste; a
+  recompilação limpa resolveu o problema.
+- Próxima ação — aguardar a 3.3. A conciliação administrativa continua
+  disponível para pagamentos com resultado indeterminado.
+
+## Evidência da subtarefa 3.1
 
 - Subtarefa e estado — **3.1 concluída**. A migração V9 cria
   `payment_processed_event`. O consumidor grava `(consumer, event_id)`

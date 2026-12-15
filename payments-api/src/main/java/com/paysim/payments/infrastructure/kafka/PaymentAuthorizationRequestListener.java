@@ -28,20 +28,41 @@ public class PaymentAuthorizationRequestListener {
 
     @KafkaListener(topics = PaymentKafkaTopicsConfiguration.AUTHORIZATION_REQUESTS_TOPIC,
             groupId = "payments-authorization")
-    public void consume(ConsumerRecord<String, String> record) throws Exception {
-        JsonNode envelope = objectMapper.readTree(record.value());
-        if (envelope.path("schema_version").asInt(-1) != 1
-                || !PaymentEventRecorder.AUTHORIZATION_REQUESTED.equals(envelope.path("event_type").asText())) {
-            throw new IllegalArgumentException("Unsupported authorization request envelope");
+    public void consume(ConsumerRecord<String, String> record) {
+        AuthorizationRequest request = parse(record);
+        if (!paymentApplicationService.authorizePending(request.paymentId(), request.eventId())) {
+            throw new IllegalStateException(
+                    "Authorization outcome is indeterminate for event " + request.eventId());
         }
-        UUID aggregateId = UUID.fromString(envelope.path("aggregate_id").asText());
-        UUID paymentId = UUID.fromString(envelope.path("data").path("payment_id").asText());
-        UUID eventId = UUID.fromString(envelope.path("event_id").asText());
-        if (!aggregateId.equals(paymentId) || !aggregateId.toString().equals(record.key())) {
-            throw new IllegalArgumentException("Kafka key, aggregate_id and data.payment_id must match");
+    }
+
+    private AuthorizationRequest parse(ConsumerRecord<String, String> record) {
+        try {
+            JsonNode envelope = objectMapper.readTree(record.value());
+            if (envelope == null || envelope.path("schema_version").asInt(-1) != 1
+                    || !PaymentEventRecorder.AUTHORIZATION_REQUESTED.equals(
+                            envelope.path("event_type").asText())) {
+                throw new InvalidAuthorizationRequestException(
+                        "Unsupported authorization request envelope");
+            }
+            UUID aggregateId = UUID.fromString(envelope.path("aggregate_id").asText());
+            UUID paymentId = UUID.fromString(
+                    envelope.path("data").path("payment_id").asText());
+            UUID eventId = UUID.fromString(envelope.path("event_id").asText());
+            if (!aggregateId.equals(paymentId) || record.key() == null
+                    || !aggregateId.toString().equals(record.key())) {
+                throw new InvalidAuthorizationRequestException(
+                        "Kafka key, aggregate_id and data.payment_id must match");
+            }
+            return new AuthorizationRequest(paymentId, eventId);
+        } catch (InvalidAuthorizationRequestException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new InvalidAuthorizationRequestException(
+                    "Malformed authorization request envelope", ex);
         }
-        if (!paymentApplicationService.authorizePending(paymentId, eventId)) {
-            throw new IllegalStateException("Authorization outcome is indeterminate for event " + eventId);
-        }
+    }
+
+    private record AuthorizationRequest(UUID paymentId, UUID eventId) {
     }
 }
