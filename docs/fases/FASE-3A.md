@@ -15,10 +15,9 @@ outra sessão possa continuar com o mesmo contexto.
    Confira `git status --short --branch`, `git log -5 --oneline` e o diff
    local antes de editar. Preserve o trabalho existente. Se houver divergência
    com o registro, confira os arquivos e commits antes de atualizar o registro.
-2. Trabalhe em **uma subtarefa por sessão**. Antes de editar, registre qual
-   começou, os arquivos esperados e a próxima validação. Para cada subtarefa
-   extraída do plano, defina um resultado verificável. Pare antes de iniciar
-   a próxima.
+2. Agrupe subtarefas relacionadas em entregas coesas. Registre o objetivo,
+   os arquivos esperados e as validações necessárias. Continue a execução
+   na mesma sessão enquanto houver trabalho autorizado.
 3. Se um comando demorar, consulte o processo e a última saída antes de
    decidir se deve aguardar, interromper ou relatar o bloqueio. Evite iniciar
    uma segunda cópia de um comando em execução. Em falha transitória, faça
@@ -28,11 +27,10 @@ outra sessão possa continuar com o mesmo contexto.
    pendências e próximo passo. Se a sessão cair antes da atualização, use o
    diff e o histórico para localizar o trabalho parcial e revalide o que
    estiver incerto. Preserve alterações de código e testes já feitas.
-5. Use testes focados durante a implementação e rode `make test` ao fechar
-   cada etapa. Rode `make e2e` quando mudar o fluxo integrado e nos marcos
-   listados abaixo. Registre explicitamente validações pendentes ou
-   bloqueadas. Ao fechar uma etapa, mostre a saída real dos testes e o diff
-   resumido. Faça um commit por subtarefa validada. Faça push e crie a tag
+5. Selecione testes conforme o código alterado e os critérios ainda sem
+   evidência. Reutilize resultados anteriores enquanto permanecerem válidos.
+   Registre validações executadas, pendentes ou bloqueadas e revise o diff
+   por entrega. Faça commits coesos. Faça push e crie a tag
    `fase-N` somente no fechamento de uma fase completa. O marco `fase-3`
    exige a conclusão da 3A e da 3B.
 
@@ -109,22 +107,15 @@ antes da primeira mudança de implementação.
   convergência de todos os pagamentos do lote e uma única autorização
   efetiva por pagamento. Confira o registro do simulador e diferencie
   chamadas repetidas com a mesma chave de autorizações distintas.
-- **4.2** Rode `make test`, `make e2e` e `make chaos`. Revise README,
+- **4.2** Confira as evidências existentes de `make test`, `make e2e` e
+  `make chaos` e execute apenas validações ainda necessárias. Revise README,
   arquitetura, domínio, contrato HTTP, exemplos e ADR-0011. Registre a
   conclusão da 3A em `docs/PHASES.md` com a Fase 3B ainda pendente.
   Entregue ao Codex os critérios de aceite com caminhos dos arquivos, testes
   e evidências para revisão.
 
-## Prompt inicial usado no OpenCode
-
-> Leia `AGENTS.md`, `docs/fases/FASE-3A.md` e
-> `docs/fases/FASE-3A-ANDAMENTO.md`. Estou usando `openrouter/free`.
-> Execute só a subtarefa 0.1. Registre a evidência e o próximo passo no
-> arquivo de andamento. Pare após a subtarefa.
-
 ## Prompt de retomada
 
 > Leia `AGENTS.md` e os dois arquivos `docs/fases/FASE-3A*.md`. Confira o
-> Git e retome só a subtarefa em andamento ou a próxima autorizada. Preserve
-> o trabalho parcial, registre evidências e pendências no andamento e pare
-> após essa subtarefa.
+> Git e retome o trabalho autorizado. Preserve o trabalho parcial e registre
+> evidências e pendências no andamento.

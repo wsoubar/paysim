@@ -242,14 +242,10 @@ public class PaymentApplicationService {
         PaymentStatus status = payment.getStatus();
 
         if (status == PaymentStatus.PENDING && payment.getPspReference() == null) {
-            OperationResult local = transactionTemplate.execute(statusSnapshot ->
-                    applyLocalCancel(
-                            reservation.reservationId(), merchantId, paymentId, reason));
-            if (local.error() != null) {
-                idempotencyStore.release(reservation.reservationId());
-                throw local.error();
-            }
-            return local.response();
+            idempotencyStore.release(reservation.reservationId());
+            throw ApiException.conflict(
+                    "authorization_in_progress",
+                    "The payment is still awaiting an authorization result. Retry cancellation after it resolves.");
         }
 
         if (status != PaymentStatus.PENDING && status != PaymentStatus.AUTHORIZED) {
@@ -659,26 +655,6 @@ public class PaymentApplicationService {
                 now);
         paymentRepository.save(payment);
         return OperationResult.completed(completed(reservationId, payment, 202));
-    }
-
-    private OperationResult applyLocalCancel(
-            UUID reservationId,
-            UUID merchantId,
-            UUID paymentId,
-            String reason) {
-        Payment payment = loadForMerchant(merchantId, paymentId);
-        if (payment.getStatus() == PaymentStatus.CANCELED) {
-            return OperationResult.completed(completed(reservationId, payment, 200));
-        }
-        if (payment.getStatus() != PaymentStatus.PENDING) {
-            return OperationResult.failed(invalidTransition(
-                    "Only PENDING payments without a PSP reference can be canceled locally."));
-        }
-        Instant now = clock.instant();
-        transition(payment, PaymentStatus.CANCELED,
-                reason == null ? "canceled_by_merchant" : reason, now);
-        paymentRepository.save(payment);
-        return OperationResult.completed(completed(reservationId, payment, 200));
     }
 
     // --- conciliação -----------------------------------------------------

@@ -190,13 +190,20 @@ efetiva (lock otimista + chave derivada estável no PSP).
 Cancela um pagamento `PENDING` ou `AUTHORIZED`. Exige `Idempotency-Key`.
 Corpo opcional: `{"reason": "..."}` (até 255 caracteres).
 
-- Pagamento `PENDING` **sem** referência no PSP é cancelado localmente, sem
-  chamar o PSP.
+- Pagamento `PENDING` **sem** referência no PSP responde `409
+  authorization_in_progress` e permanece `PENDING`. A autorização pode estar
+  em voo ou ter resultado desconhecido; repita o cancelamento com a mesma
+  `Idempotency-Key` depois que worker ou conciliação resolver a autorização.
+- A chave de idempotência não é consumida nesse `409`; a tentativa posterior
+  pode usar a mesma chave e enviar o cancelamento ao PSP quando houver uma
+  referência.
 - Nos demais casos o cancelamento vai ao PSP; sucesso responde `200` com o
   pagamento `CANCELED`.
 - Resultado desconhecido: `202` com o estado atual. Rejeição definitiva do
   PSP: `422 psp_rejected`. Indisponibilidade comprovada: `503 psp_unavailable`.
-- `409 invalid_transition` para estados que não admitem cancelamento
+- `409 authorization_in_progress` para `PENDING` sem referência; não é seguro
+  confirmar cancelamento local enquanto a autorização externa pode estar em
+  voo. `409 invalid_transition` cobre estados que não admitem cancelamento
   (ex.: `DECLINED`, `CAPTURED`, `CANCELED`).
 
 ### GET /v1/payments/{id}

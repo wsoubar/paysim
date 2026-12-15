@@ -19,6 +19,8 @@ e referencia o número antigo.
 | [0009](0009-porta-e-adaptador-do-psp.md) | Porta `PspGateway` e adaptador HTTP anti-corruption do PSP | Aceita |
 | [0010](0010-politica-de-resiliencia-do-psp.md) | Política de resiliência: timeouts, retry, circuit breaker e classificação do resultado | Aceita |
 | [0011](0011-broker-redpanda-single-node.md) | Broker de eventos: Redpanda single-node com Spring Kafka | Aceita |
+| [0012](0012-cancelamento-de-autorizacao-pendente.md) | Cancelamento aguarda resolução da autorização assíncrona | Aceita |
+| [0013](0013-autorizacao-assincrona-e-consumo.md) | Autorização assíncrona e consumo idempotente | Aceita |
 
 ## Formato
 

@@ -17,9 +17,19 @@ free**. O primeiro modelo utilizado foi o **DeepSeek V4.1 Flash Free**.
 - **Fase 1 — Núcleo síncrono:** concluída (merchants, autenticação por API key,
   pagamentos, máquina de estados, histórico e idempotência).
 - **Fase 2 — Integração síncrona com PSP:** concluída.
-- **Fase 3A — Processamento assíncrono e outbox:** em andamento.
+- **Fase 3 — Eventos, outbox e webhooks:** em andamento.
+  - **3A — Processamento assíncrono, outbox e recuperação do broker:** concluída.
+  - **3B — Webhooks:** pendente.
 
 A API conversa com o simulador de PSP e usa Redpanda local para mensageria.
+O comando `make chaos` pausa e restaura o Redpanda e verifica que um lote novo
+de pagamentos converge para `AUTHORIZED`, sem chamadas ao PSP enquanto o
+broker está pausado e com uma única autorização efetiva por pagamento. Requer
+Docker/Compose, `curl`, `jq`, API e simulador saudáveis; usa seis pagamentos
+por padrão e espera até 90 segundos pela convergência, configuráveis por
+`CHAOS_PAYMENT_COUNT` e `CHAOS_MAX_WAIT_SECONDS`. O broker é restaurado também
+em caso de falha ou interrupção do script. O cenário não reinicia nem limpa
+banco, simulador ou volumes e não substitui a suíte completa de testes.
 Webhooks e ledger ainda estão no plano. A API aceita apenas tokens simulados
 `tok_...`.
 

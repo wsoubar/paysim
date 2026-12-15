@@ -1,8 +1,8 @@
 # Andamento da Fase 3A
 
-- Estado atual — **etapas 1 a 3 e subtarefa 4.1 concluídas**.
+- Estado atual — **Fase 3A concluída**. Fase 3B pendente.
 - Base da 3.3 — commit `71d58dc` em `main`, fechamento da 3.2.
-- Próxima subtarefa — **4.1**, teste de recuperação após queda do broker.
+- Próximo passo — planejar a Fase 3B de webhooks.
 - Validações da retomada — 1.4 validada: `docs/EVENTS.md` publicado a partir
   do código e conferido contra envelopes reais; `make e2e` reexecutado com
   Redpanda e relay no Compose, **9/9 cenários, E2E OK**; os cinco tipos de
@@ -17,12 +17,28 @@
 | 1. Outbox e broker | Concluída | 1.1: `V7__outbox_event` e eventos na tx das transições, com commit/rollback verdes. 1.2: Redpanda v26.3.2 no `core`, Spring Kafka, tópicos (3 partições, RF1, chave `payment_id`), ADR-0011. 1.3: relay em lotes (cabeça por pagamento + lease V8), `acks=all`/idempotente, `published_at` só após ACK, com testes de recuperação e concorrência. 1.4: `docs/EVENTS.md` com envelope/tópicos/chave/versionamento/gatilhos/garantias, conferido no JSON real; `make e2e` 9/9 e eventos publicados (ver checkpoint). |
 | 2. Autorização assíncrona | Concluída | 2.1 e 2.2 validadas com PostgreSQL e Redpanda. 2.3 atualizou OpenAPI, documentação e E2E. |
 | 3. Duplicatas, falhas e conciliação | Concluída | 3.1, 3.2 e 3.3 validadas com PostgreSQL e Redpanda. |
-| 4. Recuperação integrada e revisão | Em andamento | 4.1 validada com Redpanda real por `make chaos`; 4.2 pendente. |
+| 4. Recuperação integrada e revisão | Concluída | Chaos, revisão, correção de concorrência e validações executadas. |
 
 ## Último checkpoint
 
 Preencha ou atualize antes de editar e depois de cada avanço verificável.
 Registre o último comando concluído e o próximo comando independente.
+
+- Revisão 4.2 — o código e os testes existentes cobrem gravação atômica,
+  reentrega depois do commit, rollback depois da chamada ao PSP, DLT e
+  varredura. `make test` e `make e2e` passaram na 3.3 e o `make chaos`
+  passou na 4.1. O chaos pausou o broker antes da criação do lote. Não
+  demonstrou interrupção durante publicação nem retries nessa execução.
+- Revisão da corrida de cancelamento — corrigida em ADR-0012: pagamento
+  `PENDING` sem referência no PSP responde `409 authorization_in_progress`
+  sem consumir a chave de idempotência; o cliente pode repetir a mesma chave
+  após a autorização ser resolvida. Teste sincronizado cobre autorização em
+  voo, falha local após sucesso externo, reentrega com chave PSP estável e
+  cancelamento posterior.
+- Validação após a correção — `make test` passou com 171 testes da API e
+  18 do simulador; `make e2e` passou nos 10 cenários. As ADRs 0012 e 0013
+  registram as decisões. O caso pendente sem registro no PSP permanece não
+  cancelável até futura decisão.
 
 - Subtarefa e estado — **4.1 concluída**. `make chaos` chama
   `scripts/chaos.sh`, que cria lote isolado de seis pagamentos, pausa
@@ -61,9 +77,10 @@ Registre o último comando concluído e o próximo comando independente.
   registro no PSP, snapshots `CAPTURED` e `CANCELED`, corrida entre
   varredura, worker e chamada administrativa, captura incerta e reparo de
   referência legada. `make e2e` passou nos **10 cenários**.
-- Próxima ação — aguardar a 4.1. A corrida de cancelamento local com uma
-  autorização ainda em voo no PSP continua sendo um cenário distinto da
-  concorrência da conciliação coberta nesta etapa.
+- Revisão posterior — a corrida de cancelamento local com autorização em voo
+  foi coberta pela ADR-0012 e pelo teste sincronizado em
+  `PaymentPspFailureRecoveryIntegrationTest`; o cancelamento aguarda a
+  resolução e a chamada pode ser repetida com a mesma chave.
 
 ## Evidência da subtarefa 3.2
 

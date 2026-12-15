@@ -96,8 +96,7 @@ que o publica.
 
 - Fato de negócio é gravado na mesma transação local que a mudança de estado
   do agregado, via **transactional outbox**.
-- Um relay publica o outbox no broker (RabbitMQ ou Redpanda — decisão em ADR
-  na Fase 3).
+- Um relay publica o outbox no Redpanda (ADR-0011).
 - Entrega é **at-least-once**; consumidores são idempotentes por `event_id`.
 - Não há transação distribuída nem dual write entre banco e broker.
 
@@ -135,9 +134,10 @@ O profile `core` do Docker Compose sobe:
 | `postgres` | Banco único, volume nomeado, healthcheck `pg_isready` |
 | `payments-api` | API, healthcheck em `/actuator/health` |
 | `psp-simulator` | Simulador, healthcheck em `/health` |
+| `redpanda` | Broker Kafka single-node, com volume nomeado |
 
 O profile é obrigatório: `docker compose --profile core up`. Perfis futuros
-podem adicionar Redis, broker e stack de observabilidade sem alterar o `core`.
+podem adicionar Redis e stack de observabilidade.
 
 ## Atributos de qualidade
 
@@ -154,9 +154,10 @@ podem adicionar Redis, broker e stack de observabilidade sem alterar o `core`.
 
 As fases e seus critérios de aceite estão em [`PHASES.md`](PHASES.md). A Fase
 0 entregou a estrutura, o banco conectado, Flyway, health checks, testes e
-documentação. A Fase 1 implementou o núcleo síncrono: comerciantes, autenticação
-básica, pagamentos, máquina de estados, histórico, idempotência, OpenAPI e
-testes de concorrência — ainda **sem** PSP, eventos, webhooks ou ledger.
+documentação. A Fase 1 implementou o núcleo de pagamentos e a Fase 2 integrou
+o simulador de PSP. A 3A introduziu outbox, autorização assíncrona via
+Redpanda, consumidor idempotente, DLT e varredura de pagamentos pendentes.
+Webhooks e ledger seguem nas fases seguintes.
 
 ## Decisões registradas
 

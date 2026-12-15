@@ -125,8 +125,10 @@ public class PaymentController {
     @Operation(
             summary = "Cancela um pagamento PENDING ou AUTHORIZED",
             description = """
-                    Exige Idempotency-Key. Pagamentos PENDING sem referência no PSP são
-                    cancelados localmente; os demais têm o cancelamento enviado ao PSP.
+                    Exige Idempotency-Key. Um pagamento PENDING sem referência no PSP
+                    ainda pode estar com autorização em voo; nesse caso responde 409
+                    authorization_in_progress e permite repetir a chave após a resolução.
+                    Pagamentos com referência têm o cancelamento enviado ao PSP.
                     Rejeição definitiva do PSP devolve 422 psp_rejected; resultado
                     desconhecido devolve 202 com o estado atual.
                     """)
@@ -136,7 +138,7 @@ public class PaymentController {
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                     schema = @Schema(implementation = PaymentResponse.class)))
     @ApiResponse(responseCode = "202", description = "Resultado desconhecido; pagamento aguardando conciliação")
-    @ApiResponse(responseCode = "409", description = "Transição local inválida")
+    @ApiResponse(responseCode = "409", description = "Autorização pendente ou transição local inválida")
     @ApiResponse(responseCode = "422", description = "Cancelamento rejeitado pelo PSP")
     @ApiResponse(responseCode = "503", description = "PSP indisponível; cancelamento não enviado")
     public ResponseEntity<String> cancel(

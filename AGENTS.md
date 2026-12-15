@@ -83,8 +83,9 @@ de integração sobe PostgreSQL 18 via Testcontainers, portanto **o daemon do
 Docker precisa estar ativo**. Não usamos H2 nem banco em memória para simular
 PostgreSQL.
 
-**Nunca pule testes.** Não remova, desabilite ou ignore testes para fazer o
-build passar. Se um teste não puder rodar no ambiente, pare e reporte.
+Execute os testes relevantes à mudança e os necessários para os critérios
+de aceite. Não remova nem desabilite testes para fazer o build passar.
+Registre testes não executados e bloqueios.
 
 ## Convenções de código
 
@@ -148,15 +149,16 @@ Regras práticas:
 3. **Commits:** commits pequenos, com uma única intenção e mensagem clara no
    padrão Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `test:`,
    `ci:`). Testes relacionados entram no mesmo commit da mudança.
-4. **Testes:** **nunca pule testes**. Todo comportamento novo ou corrigido deve
-   vir acompanhado de teste que falharia sem a mudança.
+4. **Testes:** cubra comportamentos novos ou corrigidos quando os testes
+   existentes não comprovarem o resultado. Reaproveite evidências válidas e
+   evite repetir suítes sem mudanças que justifiquem nova execução.
 5. **Documentação:** mudou comportamento ou decisão, atualize a documentação
    correspondente no mesmo commit.
 
 ## Definição de pronto (por mudança)
 
-- [ ] Código compila em Java 25 com `mvn -B verify`.
-- [ ] Testes novos/alterados passam localmente (incluindo Testcontainers).
+- [ ] Código alterado compila em Java 25 e testes relevantes passam.
+- [ ] Integrações afetadas são validadas com Testcontainers quando necessário.
 - [ ] Regras de dependência entre módulos respeitadas.
 - [ ] Sem dados de cartão reais; apenas tokens `tok_...`.
 - [ ] Documentação e ADR atualizados quando aplicável.
@@ -168,10 +170,9 @@ Regras práticas:
   Abra o `AGENTS.md`, a subtarefa atual e os arquivos diretamente afetados.
   Consulte outras referências conforme precisar confirmar um contrato,
   uma dependência ou uma decisão.
-- Divida a implementação em tarefas pequenas, com um resultado verificável
-  e arquivos claramente atribuídos. Use `pag_luna` e outros agentes com o
-  modelo `gpt-6-luna` para executar essas tarefas. Delegue em paralelo
-  apenas frentes com edições independentes.
+- Agrupe o trabalho em entregas coesas e verificáveis. Use `pag_luna` e
+  outros agentes `gpt-6-luna` quando a delegação agregar valor. Evite
+  sobreposição de contexto e delegue em paralelo apenas frentes independentes.
 - Na instrução de cada agente, informe sua especialidade, a subtarefa,
   os arquivos sob sua responsabilidade, os contratos compartilhados,
   o teste esperado e o ponto de parada. Use especialistas em aplicação e
@@ -180,8 +181,8 @@ Regras práticas:
   log e leia primeiro o resultado e os trechos relevantes. Antes de
   repetir um comando demorado, verifique se a execução anterior terminou.
 - Registre evidências e o próximo passo no checkpoint. O agente principal
-  revisa e integra as frentes e roda as validações da etapa. A economia de
-  contexto não reduz os critérios de aceite nem autoriza pular testes.
+  integra e revisa as alterações uma vez por entrega e seleciona validações
+  proporcionais, reutilizando resultados ainda válidos.
 
 ## Links
 

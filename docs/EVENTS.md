@@ -70,7 +70,7 @@ Eventos de resultado só são gravados para transições efetivas, na mesma tran
 | `payment.declined` | `PENDING → DECLINED` | PSP recusa a autorização na criação ou conciliação | `psp_declined`, `reconciled_declined` | Implementado |
 | `payment.failed` | `PENDING → FAILED` | Falha técnica definitiva na criação (PSP indisponível ou requisição recusada) | `psp_unavailable`, `psp_rejected` | Implementado |
 | `payment.captured` | `AUTHORIZED → CAPTURED` | Captura confirmada pelo PSP ou conciliação | `psp_captured`, `reconciled_captured` | Implementado |
-| `payment.canceled` | `PENDING → CANCELED` ou `AUTHORIZED → CANCELED` | Cancelamento confirmado pelo PSP, cancelamento local de `PENDING` ou conciliação | razão do comerciante, `canceled_by_merchant`, `psp_canceled`, `reconciled_canceled` | Implementado |
+| `payment.canceled` | `PENDING → CANCELED` ou `AUTHORIZED → CANCELED` | Cancelamento confirmado pelo PSP ou conciliação | razão do comerciante, `psp_canceled`, `reconciled_canceled` | Implementado |
 
 Na conciliação que encontra `CAPTURED` a partir de `PENDING`, são emitidos
 dois eventos na mesma transação: `payment.authorized` e, em seguida,

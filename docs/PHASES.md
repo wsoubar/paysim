@@ -11,7 +11,7 @@ Legenda: ✅ concluída · 🚧 em andamento · ⬜ não iniciada
 | 0 | Fundação | ✅ |
 | 1 | Núcleo síncrono | ✅ |
 | 2 | Simulador de PSP + resiliência | ✅ |
-| 3 | Eventos, outbox e webhooks | ⬜ |
+| 3 | Eventos, outbox e webhooks | 🚧 (3A concluída; 3B pendente) |
 | 4 | Ledger, refunds e conciliação | ⬜ |
 | 5 | PIX e boleto | ⬜ |
 | 6 | Observabilidade e carga | ⬜ |
@@ -150,6 +150,26 @@ Eventos/outbox, webhooks, ledger, refunds, PIX/boleto, observabilidade completa.
 ---
 
 ## Fase 3 — Eventos, outbox e webhooks
+
+### Estado de execução
+
+- **Fase 3A — processamento assíncrono, outbox, consumidor, retentativas,
+  conciliação automática e recuperação integrada do broker:** implementação
+  concluída. A validação registrada inclui
+  `make chaos` com Redpanda real, lote padrão de seis pagamentos convergindo
+  para `AUTHORIZED`, nenhuma chamada ao PSP durante a pausa e uma autorização
+  efetiva por pagamento.
+- **Fase 3B — webhooks de entrada e saída:** pendente. A Fase 3 como um todo
+  permanece em andamento e seus critérios gerais de aceite ainda não foram
+  todos cumpridos.
+
+`make chaos` requer Docker/Compose, `curl`, `jq` e API/PSP saudáveis. Cria
+comerciante e pagamentos novos, sem resetar banco, simulador ou volumes;
+pausa e restaura o serviço Redpanda, inclusive no tratamento de saída do
+script. O tamanho do lote e o prazo de convergência são configuráveis por
+`CHAOS_PAYMENT_COUNT` e `CHAOS_MAX_WAIT_SECONDS` (padrões: 6 e 90 segundos).
+O cenário cobre recuperação da indisponibilidade do broker nesse fluxo; não
+substitui `make test`/`make e2e` nem valida a entrega de webhooks da 3B.
 
 ### Objetivo
 

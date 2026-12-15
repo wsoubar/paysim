@@ -198,13 +198,8 @@ class PaymentCaptureCancelIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void cancelPendingWithoutPspReferenceIsLocal() {
+    void cancelPendingWithoutPspReferenceWaitsForAuthorizationResolution() {
         CreatedMerchant merchant = createMerchant("Loja Cancel Local");
-
-        PSP.stubFor(post(urlEqualTo("/psp/v1/authorizations"))
-                .atPriority(1)
-                .willReturn(json(201, authorizationBody("AUTHORIZED", null))
-                        .withFixedDelay(600)));
 
         TestHttpClient.Response created = api.post(
                 "/v1/payments",
@@ -219,9 +214,16 @@ class PaymentCaptureCancelIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments/" + paymentId + "/cancel",
                 "{}",
                 idempotentHeaders(merchant.apiKey(), "cancel-local-key"));
-        assertThat(canceled.status()).as(canceled.body()).isEqualTo(200);
-        assertThat(canceled.json().get("status").asText()).isEqualTo("CANCELED");
+        assertThat(canceled.status()).as(canceled.body()).isEqualTo(409);
+        assertThat(canceled.json().get("code").asText()).isEqualTo("authorization_in_progress");
+        assertThat(jdbcTemplate.queryForObject(
+                "select status from payment where id = ?", String.class, UUID.fromString(paymentId)))
+                .isEqualTo("PENDING");
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from payment_status_history where payment_id = ? and to_status = 'CANCELED'",
+                Integer.class, UUID.fromString(paymentId))).isZero();
 
+        PSP.verify(0, postRequestedFor(urlEqualTo("/psp/v1/authorizations")));
         PSP.verify(0, postRequestedFor(urlPathMatching(
                 "/psp/v1/authorizations/[^/]+/cancellations")));
     }

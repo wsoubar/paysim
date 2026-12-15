@@ -149,7 +149,7 @@ stateDiagram-v2
     PENDING --> AUTHORIZED: PSP aprova
     PENDING --> DECLINED: PSP nega
     PENDING --> FAILED: falha técnica definitiva
-    PENDING --> CANCELED: cancelamento antes da autorização
+    PENDING --> CANCELED: conciliação confirma cancelamento no PSP
     AUTHORIZED --> CAPTURED: captura confirmada
     AUTHORIZED --> CANCELED: void/estorno da autorização
     CAPTURED --> SETTLED: liquidação confirmada
@@ -173,7 +173,7 @@ stateDiagram-v2
 | `PENDING` | `AUTHORIZED` | PSP aprova a autorização |
 | `PENDING` | `DECLINED` | PSP nega a autorização |
 | `PENDING` | `FAILED` | PSP comprovadamente não processou: recusa definitiva (4xx) ou indisponibilidade comprovada (ADR-0010). Timeout/5xx esgotados **não** vão para `FAILED` — ficam `PENDING` com `last_psp_error` para conciliação |
-| `PENDING` | `CANCELED` | Comerciante cancela antes da autorização |
+| `PENDING` | `CANCELED` | PSP confirma estado cancelado na autorização ou conciliação |
 | `AUTHORIZED` | `CAPTURED` | Captura confirmada |
 | `AUTHORIZED` | `CANCELED` | Void da autorização |
 | `CAPTURED` | `SETTLED` | Liquidação confirmada pelo PSP |
@@ -224,12 +224,11 @@ classe, isso será decidido em uma nova ADR.
 7. Mesma chave + mesmo payload retorna a mesma resposta com
    `Idempotent-Replayed: true`; mesma chave + payload diferente é conflito
    (HTTP 422 `idempotency_conflict`).
-8. O fluxo que chama o PSP usa três passos: (tx1) reserva da chave +
-   pagamento `PENDING`, commitada antes da chamada; chamada HTTP **fora** de
-   transação, com chave de idempotência do PSP derivada do pagamento; (tx2)
-   aplicação do resultado + resposta final da idempotência. Se a tx2 falhar
-   depois que o PSP aprovou, o pagamento permanece `PENDING` e a conciliação
-   resolve — nunca se reautoriza às cegas.
+8. A criação grava a chave, o pagamento `PENDING`, a resposta `202` e o
+   comando no outbox na mesma transação. O worker chama o PSP fora de
+   transação, com chave derivada do pagamento, e grava o resultado e o
+   evento de saída em outra transação. Uma falha na aplicação do resultado
+   deixa o pagamento conciliável e a reentrega usa a mesma chave do PSP.
 9. A partir da Fase 3, mudança de estado e evento no outbox são gravados na
    mesma transação.
 10. Nenhum dado de cartão real é persistido, logado ou emitido em evento.
