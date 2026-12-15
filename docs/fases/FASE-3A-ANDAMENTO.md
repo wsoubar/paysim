@@ -1,9 +1,9 @@
 # Andamento da Fase 3A
 
-- Estado atual — **etapa 1 concluída; 1.1, 1.2, 1.3 e 1.4 concluídas**.
-  Contrato HTTP síncrono intacto, conforme o plano. Etapa 2 não iniciada.
-- Base de referência — commit `55fda74` em `main` (sem commits na 3A ainda).
-- Próxima subtarefa — **2.1**, somente após instrução.
+- Estado atual — **etapa 2 em andamento, subtarefa 2.1 concluída**.
+  A criação por HTTP continua síncrona.
+- Base de referência — commit `00c3a6a` em `main`, fechamento da etapa 1.
+- Próxima subtarefa — **2.2**, após instrução.
 - Validações da retomada — 1.4 validada: `docs/EVENTS.md` publicado a partir
   do código e conferido contra envelopes reais; `make e2e` reexecutado com
   Redpanda e relay no Compose, **9/9 cenários, E2E OK**; os cinco tipos de
@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | 0. Conferir a base | Concluída | 0.1 `make test` verde (146+18); 0.2 `make e2e` 9/9; 0.3 mapeada (ver checkpoint). |
 | 1. Outbox e broker | Concluída | 1.1: `V7__outbox_event` e eventos na tx das transições, com commit/rollback verdes. 1.2: Redpanda v26.3.2 no `core`, Spring Kafka, tópicos (3 partições, RF1, chave `payment_id`), ADR-0011. 1.3: relay em lotes (cabeça por pagamento + lease V8), `acks=all`/idempotente, `published_at` só após ACK, com testes de recuperação e concorrência. 1.4: `docs/EVENTS.md` com envelope/tópicos/chave/versionamento/gatilhos/garantias, conferido no JSON real; `make e2e` 9/9 e eventos publicados (ver checkpoint). |
-| 2. Autorização assíncrona | Pendente | Aguarda instrução (2.1). |
+| 2. Autorização assíncrona | Em andamento | 2.1: processamento da autorização preparado e validado com PostgreSQL. 2.2: ligação com Kafka e mudança de contrato pendentes. |
 | 3. Duplicatas, falhas e conciliação | Pendente | |
 | 4. Recuperação integrada e revisão | Pendente | |
 
@@ -24,6 +24,33 @@
 
 Preencha ou atualize antes de editar e depois de cada avanço verificável.
 Registre o último comando concluído e o próximo comando independente.
+
+- Subtarefa e estado — **2.1 concluída**. Preparado `authorizePending(UUID)`
+  em `PaymentApplicationService`: leitura inicial para filtrar estados que
+  não são `PENDING`, chamada ao gateway antes da transação e releitura do
+  estado dentro da transação antes de aplicar resultado. O caminho síncrono
+  usa a mesma aplicação de resultados para evitar duplicação de regras.
+- Arquivos tocados — `PaymentApplicationService.java`,
+  `PaymentAuthorizationWorkerIntegrationTest.java` e este registro.
+- Evidência — `mvn -B -DskipTests compile` em `payments-api/`: BUILD SUCCESS;
+  `mvn -B -Dtest=PaymentPspFailureRecoveryIntegrationTest test` passou
+  (2 testes); `mvn -B -Dtest=PaymentAuthorizationWorkerIntegrationTest test`
+  passou (2 testes, 0 falhas/erros/skips, PostgreSQL 18 via Testcontainers).
+  Os novos testes verificam chamada ao PSP sem transação ativa, chave
+  `auth-{paymentId}`, aplicação com um único histórico/evento e `UNKNOWN`
+  sem transição nem evento falso; a reentrega sequencial após autorização
+  não chama o gateway novamente. `git diff --check` passou.
+- Validação da revisão — `make test` passou com 158 testes da API e 18 do
+  simulador, sem falhas, erros ou testes pulados.
+- Entrada concreta pronta — `PaymentApplicationService.authorizePending(UUID)`
+  é a entrada de aplicação que a futura etapa 2.2 pode invocar ao consumir
+  `payments.authorization-requests`; a emissão do comando e o listener Kafka
+  continuam fora desta subtarefa. Não há ainda teste de corrida concorrente;
+  o estado é revalidado dentro da transação após a resposta externa. Retry,
+  DLT e deduplicação de mensagens ficam para a etapa 3.
+- Próxima ação — aguardar instrução para a 2.2.
+
+## Evidências das etapas anteriores
 
 - Subtarefa e estado — **1.4 concluída**: `docs/EVENTS.md` criado com base no
   código e nos testes, documentando os tópicos, a chave `payment_id`, o
@@ -94,8 +121,7 @@ Registre o último comando concluído e o próximo comando independente.
     `PaymentStatusTest` direto, sem o recorder).
 - Processo ainda em execução ou bloqueio — nenhum. Stack Compose encerrado
   após o e2e.
-- Próxima ação — **etapa 2 aguarda instrução**, começando pela **2.1**.
-  Registrado para a etapa 2:
+- Itens levantados na etapa 0 para a etapa 2:
   - **Teste direto de PSP fora de transação (L1):** afirmar que, durante a
     chamada ao gateway, não há transação vinculada à thread
     (`TransactionSynchronizationManager.isActualTransactionActive() == false`)

@@ -137,12 +137,41 @@ public class PaymentApplicationService {
         }
 
         try {
-            return transactionTemplate.execute(status -> applyCreateResult(
-                    reservation.reservationId(), reservation.paymentId(), result));
+            return transactionTemplate.execute(status -> {
+                Payment payment = paymentRepository.findById(reservation.paymentId())
+                        .orElseThrow(() -> paymentNotFound(reservation.paymentId()));
+                if (payment.getStatus() == PaymentStatus.PENDING) {
+                    applyAuthorizationResult(payment, result);
+                    paymentRepository.save(payment);
+                }
+                return completed(reservation.reservationId(), payment, 201);
+            });
         } catch (RuntimeException ex) {
             releaseQuietly(reservation.reservationId());
             throw ex;
         }
+    }
+
+    /** Processa autorização de pagamento PENDING; a chamada externa ocorre sem tx. */
+    public void authorizePending(UUID paymentId) {
+        Payment initial = paymentRepository.findById(paymentId)
+                .orElseThrow(() -> paymentNotFound(paymentId));
+        if (initial.getStatus() != PaymentStatus.PENDING) {
+            return;
+        }
+        PspAuthorizationCommand command = new PspAuthorizationCommand(
+                initial.getId(), initial.getAmountCents(), initial.getCurrency().name(),
+                initial.getPaymentToken(), normalize(initial.getDescription()));
+        PspCallResult result = pspGateway.authorize(command);
+        transactionTemplate.executeWithoutResult(status -> {
+            Payment payment = paymentRepository.findById(paymentId)
+                    .orElseThrow(() -> paymentNotFound(paymentId));
+            if (payment.getStatus() != PaymentStatus.PENDING) {
+                return;
+            }
+            applyAuthorizationResult(payment, result);
+            paymentRepository.save(payment);
+        });
     }
 
     public IdempotentResponse capture(
@@ -483,15 +512,9 @@ public class PaymentApplicationService {
         historyRepository.save(PaymentStatusHistory.creation(payment.getId(), now));
     }
 
-    private IdempotentResponse applyCreateResult(
-            UUID reservationId, UUID paymentId, PspCallResult result) {
-        Payment payment = paymentRepository
-                .findById(paymentId)
-                .orElseThrow(() -> paymentNotFound(paymentId));
+    private void applyAuthorizationResult(Payment payment, PspCallResult result) {
         Instant now = clock.instant();
-
-        saveAttempts(paymentId, "AUTHORIZE", result.attempts());
-
+        saveAttempts(payment.getId(), "AUTHORIZE", result.attempts());
         switch (result.outcome()) {
             case RESOLVED -> applyAuthorization(payment, result, now);
             case UNAVAILABLE -> {
@@ -504,9 +527,6 @@ public class PaymentApplicationService {
             }
             case UNKNOWN -> payment.recordPspError(result.errorCode(), now);
         }
-
-        paymentRepository.save(payment);
-        return completed(reservationId, payment, 201);
     }
 
     private void applyAuthorization(Payment payment, PspCallResult result, Instant now) {
