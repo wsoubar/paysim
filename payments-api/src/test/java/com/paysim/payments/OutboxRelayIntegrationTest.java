@@ -28,6 +28,7 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.DockerClientFactory;
@@ -72,6 +73,9 @@ class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private KafkaTemplate<String, String> kafkaTemplate;
 
     @org.springframework.test.context.DynamicPropertySource
     static void kafkaProperties(
@@ -119,7 +123,7 @@ class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void relaysAuthorizationRequestAndListenerAuthorizesPayment() {
+    void relaysAuthorizationRequestAndCommitsDuplicateWithoutReauthorizing() throws Exception {
         CreatedMerchant merchant = createMerchant("Autorização via Kafka");
         TestHttpClient.Response created = api.post("/v1/payments",
                 paymentBody(1_000, "tok_kafka_authorization"),
@@ -140,6 +144,29 @@ class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
                 "select count(*) from outbox_event where aggregate_id = ? "
                         + "and event_type = 'payment.authorization_requested' and published_at is not null",
                 Integer.class, paymentId)).isEqualTo(1);
+        String envelope = jdbcTemplate.queryForObject(
+                "select payload::text from outbox_event where aggregate_id = ? "
+                        + "and event_type = 'payment.authorization_requested'",
+                String.class, paymentId);
+        var duplicate = kafkaTemplate.send(PaymentKafkaTopicsConfiguration.AUTHORIZATION_REQUESTS_TOPIC,
+                paymentId.toString(), envelope).get(5, TimeUnit.SECONDS).getRecordMetadata();
+        TopicPartition partition = new TopicPartition(duplicate.topic(), duplicate.partition());
+        Map<String, Object> consumerProperties = Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:" + REDPANDA_PORT,
+                ConsumerConfig.GROUP_ID_CONFIG, "payments-authorization",
+                ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        try (KafkaConsumer<String, String> offsets = new KafkaConsumer<>(consumerProperties)) {
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertThat(offsets.committed(Set.of(partition), Duration.ofSeconds(2)).get(partition))
+                            .isNotNull().extracting(metadata -> metadata.offset())
+                            .isEqualTo(duplicate.offset() + 1));
+        }
+
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from payment_processed_event where consumer = 'payments-authorization' "
+                        + "and event_id = (?::jsonb->>'event_id')::uuid",
+                Integer.class, envelope)).isEqualTo(1);
         PSP.verify(1, postRequestedFor(urlEqualTo("/psp/v1/authorizations"))
                 .withHeader("Idempotency-Key", equalTo("auth-" + paymentId)));
     }

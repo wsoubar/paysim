@@ -65,6 +65,7 @@ public class PaymentApplicationService {
     static final String CREATE_OPERATION = "CREATE_PAYMENT";
     static final String CAPTURE_OPERATION = "CAPTURE_PAYMENT";
     static final String CANCEL_OPERATION = "CANCEL_PAYMENT";
+    private static final String AUTHORIZATION_CONSUMER = "payments-authorization";
 
     private static final int MAX_IDEMPOTENCY_ATTEMPTS = 3;
     private static final long IDEMPOTENCY_POLL_MILLIS = 50;
@@ -77,6 +78,7 @@ public class PaymentApplicationService {
     private final RequestHasher requestHasher;
     private final PspGateway pspGateway;
     private final PaymentEventRecorder eventRecorder;
+    private final ProcessedPaymentEventStore processedPaymentEventStore;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final TransactionTemplate transactionTemplate;
@@ -92,6 +94,7 @@ public class PaymentApplicationService {
             RequestHasher requestHasher,
             PspGateway pspGateway,
             PaymentEventRecorder eventRecorder,
+            ProcessedPaymentEventStore processedPaymentEventStore,
             ObjectMapper objectMapper,
             Clock clock,
             PlatformTransactionManager transactionManager,
@@ -105,6 +108,7 @@ public class PaymentApplicationService {
         this.requestHasher = requestHasher;
         this.pspGateway = pspGateway;
         this.eventRecorder = eventRecorder;
+        this.processedPaymentEventStore = processedPaymentEventStore;
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
@@ -124,23 +128,58 @@ public class PaymentApplicationService {
 
     /** Processa autorização de pagamento PENDING; a chamada externa ocorre sem tx. */
     public void authorizePending(UUID paymentId) {
+        authorizePending(paymentId, null);
+    }
+
+    /** Processa uma solicitação idempotente recebida pelo consumidor de autorização. */
+    public boolean authorizePending(UUID paymentId, UUID eventId) {
+        if (eventId != null && processedPaymentEventStore.exists(
+                AUTHORIZATION_CONSUMER, eventId)) {
+            return true;
+        }
         Payment initial = paymentRepository.findById(paymentId)
                 .orElseThrow(() -> paymentNotFound(paymentId));
         if (initial.getStatus() != PaymentStatus.PENDING) {
-            return;
+            if (eventId == null) {
+                return true;
+            }
+            return transactionTemplate.execute(status -> {
+                processedPaymentEventStore.markProcessed(AUTHORIZATION_CONSUMER, eventId);
+                return true;
+            });
         }
         PspAuthorizationCommand command = new PspAuthorizationCommand(
                 initial.getId(), initial.getAmountCents(), initial.getCurrency().name(),
                 initial.getPaymentToken(), normalize(initial.getDescription()));
         PspCallResult result = pspGateway.authorize(command);
-        transactionTemplate.executeWithoutResult(status -> {
+        return transactionTemplate.execute(status -> {
             Payment payment = paymentRepository.findById(paymentId)
                     .orElseThrow(() -> paymentNotFound(paymentId));
             if (payment.getStatus() != PaymentStatus.PENDING) {
-                return;
+                if (eventId != null) {
+                    processedPaymentEventStore.markProcessed(
+                            AUTHORIZATION_CONSUMER, eventId);
+                }
+                return true;
+            }
+            if (payment.getLastPspError() != null
+                    && (result.outcome() == Outcome.UNAVAILABLE
+                            || result.outcome() == Outcome.REJECTED)) {
+                saveAttempts(paymentId, "AUTHORIZE", result.attempts());
+                payment.recordPspError(result.errorCode(), clock.instant());
+                paymentRepository.save(payment);
+                return false;
             }
             applyAuthorizationResult(payment, result);
             paymentRepository.save(payment);
+            if (payment.getStatus() == PaymentStatus.PENDING) {
+                return false;
+            }
+            if (eventId != null && !processedPaymentEventStore.markProcessed(
+                    AUTHORIZATION_CONSUMER, eventId)) {
+                status.setRollbackOnly();
+            }
+            return true;
         });
     }
 

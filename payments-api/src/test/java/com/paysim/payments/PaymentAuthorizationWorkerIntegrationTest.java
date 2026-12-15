@@ -50,8 +50,9 @@ class PaymentAuthorizationWorkerIntegrationTest extends AbstractIntegrationTest 
         assertThat(created.json().get("status").asText()).isEqualTo("PENDING");
         assertThat(calls).hasValue(0);
 
-        paymentApplicationService.authorizePending(paymentId);
-        paymentApplicationService.authorizePending(paymentId);
+        UUID eventId = authorizationRequestId(paymentId);
+        assertThat(paymentApplicationService.authorizePending(paymentId, eventId)).isTrue();
+        assertThat(paymentApplicationService.authorizePending(paymentId, eventId)).isTrue();
 
         assertThat(jdbcTemplate.queryForObject(
                 "select status from payment where id = ?", String.class, paymentId))
@@ -64,6 +65,7 @@ class PaymentAuthorizationWorkerIntegrationTest extends AbstractIntegrationTest 
                 Integer.class, paymentId)).isEqualTo(1);
         assertThat(calls).hasValue(1);
         verify(pspGateway).authorize(any(PspAuthorizationCommand.class));
+        assertThat(processedCount(eventId)).isEqualTo(1);
     }
 
     @Test
@@ -77,7 +79,9 @@ class PaymentAuthorizationWorkerIntegrationTest extends AbstractIntegrationTest 
         assertThat(created.status()).as(created.body()).isEqualTo(202);
         UUID paymentId = UUID.fromString(created.json().get("id").asText());
 
-        paymentApplicationService.authorizePending(paymentId);
+        UUID eventId = authorizationRequestId(paymentId);
+        assertThat(paymentApplicationService.authorizePending(paymentId, eventId)).isFalse();
+        assertThat(processedCount(eventId)).isZero();
 
         assertThat(jdbcTemplate.queryForObject(
                 "select status from payment where id = ?", String.class, paymentId))
@@ -88,5 +92,31 @@ class PaymentAuthorizationWorkerIntegrationTest extends AbstractIntegrationTest 
         assertThat(jdbcTemplate.queryForObject(
                 "select event_type from outbox_event where aggregate_id = ?",
                 String.class, paymentId)).isEqualTo("payment.authorization_requested");
+
+        doAnswer(invocation -> PspCallResult.unavailable("circuit_open", "open", List.of()))
+                .when(pspGateway).authorize(any(PspAuthorizationCommand.class));
+        assertThat(paymentApplicationService.authorizePending(paymentId, eventId)).isFalse();
+        assertThat(processedCount(eventId)).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "select status from payment where id = ?", String.class, paymentId))
+                .isEqualTo("PENDING");
+
+        doAnswer(invocation ->
+                PspCallResult.resolved(PspStatus.AUTHORIZED, "psp_worker_retry", null, List.of()))
+                .when(pspGateway).authorize(any(PspAuthorizationCommand.class));
+        assertThat(paymentApplicationService.authorizePending(paymentId, eventId)).isTrue();
+        assertThat(processedCount(eventId)).isEqualTo(1);
+    }
+
+    private UUID authorizationRequestId(UUID paymentId) {
+        return jdbcTemplate.queryForObject(
+                "select event_id from outbox_event where aggregate_id = ? and event_type = 'payment.authorization_requested'",
+                UUID.class, paymentId);
+    }
+
+    private int processedCount(UUID eventId) {
+        return jdbcTemplate.queryForObject(
+                "select count(*) from payment_processed_event where consumer = 'payments-authorization' and event_id = ?",
+                Integer.class, eventId);
     }
 }

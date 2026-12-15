@@ -92,9 +92,16 @@ teste). Uma rodada seguinte pode então retomar o evento.
 A entrega é pelo menos uma vez: se o broker confirmar a mensagem e a
 gravação de `published_at` falhar (ou o processo cair nessa janela), o
 outbox continua pendente e o relay publica novamente — imediatamente se a
-marcação falhou, ou após a expiração do lease se o processo morreu. Portanto,
-consumidores precisam ser idempotentes por `event_id`. O consumo idempotente
-ainda está planejado para a etapa 3; não é uma garantia já implementada.
+marcação falhou, ou após a expiração do lease se o processo morreu.
+
+O consumidor `payments-authorization` registra `(consumer, event_id)` em
+`payment_processed_event` na transação que persiste o efeito local. Uma
+reentrega após o commit pode ser confirmada sem nova autorização. Se o PSP
+já respondeu, mas a transação local falhar, a nova tentativa usa a mesma
+chave `auth-{paymentId}`. O listener usa confirmação por registro após
+retornar do processamento. Um resultado indeterminado mantém o pagamento
+`PENDING` sem marcar o comando como processado. Backoff e DLT ficam para
+a subtarefa 3.2.
 
 A primeira publicação de cada evento segue a ordem do outbox por pagamento. A cabeça pendente bloqueia eventos posteriores do mesmo pagamento durante falhas e retentativas. A chave `payment_id` direciona essas mensagens para a mesma partição. Uma duplicata pode chegar depois de um evento mais recente. Mensagens de pagamentos diferentes podem se intercalar.
 

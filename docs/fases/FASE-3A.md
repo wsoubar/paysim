@@ -32,9 +32,9 @@ outra sessão possa continuar com o mesmo contexto.
    cada etapa. Rode `make e2e` quando mudar o fluxo integrado e nos marcos
    listados abaixo. Registre explicitamente validações pendentes ou
    bloqueadas. Ao fechar uma etapa, mostre a saída real dos testes e o diff
-   resumido. Faça um commit por subtarefa validada. No fechamento da 3A,
-   faça push dos commits. As tags `fase-N` marcam fases completas, e
-   `fase-3` fica para quando a 3B também estiver concluída.
+   resumido. Faça um commit por subtarefa validada. Faça push e crie a tag
+   `fase-N` somente no fechamento de uma fase completa. O marco `fase-3`
+   exige a conclusão da 3A e da 3B.
 
 ## 0. Conferir a base
 

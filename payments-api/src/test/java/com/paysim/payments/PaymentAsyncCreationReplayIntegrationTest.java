@@ -9,7 +9,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import com.paysim.AbstractIntegrationTest;
 import com.paysim.payments.application.PaymentApplicationService;
-import com.paysim.payments.application.PaymentEventRecorder;
+import com.paysim.payments.application.ProcessedPaymentEventStore;
 import com.paysim.support.TestHttpClient;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
@@ -18,6 +18,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
@@ -26,7 +27,7 @@ import static org.mockito.Mockito.clearInvocations;
 class PaymentAsyncCreationReplayIntegrationTest extends AbstractIntegrationTest {
 
     @MockitoSpyBean
-    private PaymentEventRecorder eventRecorder;
+    private ProcessedPaymentEventStore processedEventStore;
 
     @Autowired
     private PaymentApplicationService paymentApplicationService;
@@ -43,11 +44,12 @@ class PaymentAsyncCreationReplayIntegrationTest extends AbstractIntegrationTest 
                 .willReturn(json(201, authorizationBody("AUTHORIZED", null))));
 
         doAnswer(invocation -> {
+            Object inserted = invocation.callRealMethod();
             if (failOnce.getAndSet(false)) {
                 throw new IllegalStateException("simulated failure after PSP response");
             }
-            return invocation.callRealMethod();
-        }).when(eventRecorder).recordTransition(any(), any(), any(), any(), any());
+            return inserted;
+        }).when(processedEventStore).markProcessed(anyString(), any(UUID.class));
 
         TestHttpClient.Response first = api.post("/v1/payments", body,
                 idempotentHeaders(merchant.apiKey(), key));
@@ -55,17 +57,25 @@ class PaymentAsyncCreationReplayIntegrationTest extends AbstractIntegrationTest 
         assertThat(first.json().get("status").asText()).isEqualTo("PENDING");
         String firstLocation = first.header("Location");
         UUID paymentId = UUID.fromString(first.json().get("id").asText());
+        UUID eventId = jdbcTemplate.queryForObject(
+                "select event_id from outbox_event where aggregate_id = ? "
+                        + "and event_type = 'payment.authorization_requested'",
+                UUID.class, paymentId);
         assertThat(firstLocation).isEqualTo("/v1/payments/" + paymentId);
         PSP.verify(0, postRequestedFor(urlEqualTo("/psp/v1/authorizations")));
 
-        assertThatThrownBy(() -> paymentApplicationService.authorizePending(paymentId))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessage("simulated failure after PSP response");
+        assertThatThrownBy(() -> paymentApplicationService.authorizePending(paymentId, eventId))
+                .hasRootCauseExactlyInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage("simulated failure after PSP response");
         assertThat(jdbcTemplate.queryForObject("select status from payment where id = ?",
                 String.class, paymentId)).isEqualTo("PENDING");
+        assertThat(processedCount(eventId)).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from outbox_event where aggregate_id = ? and event_type = 'payment.authorized'",
+                Integer.class, paymentId)).isZero();
 
-        doCallRealMethod().when(eventRecorder).recordTransition(any(), any(), any(), any(), any());
-        clearInvocations(eventRecorder);
+        doCallRealMethod().when(processedEventStore).markProcessed(anyString(), any(UUID.class));
+        clearInvocations(processedEventStore);
 
         TestHttpClient.Response replay = api.post("/v1/payments", body,
                 idempotentHeaders(merchant.apiKey(), key));
@@ -83,13 +93,20 @@ class PaymentAsyncCreationReplayIntegrationTest extends AbstractIntegrationTest 
         PSP.verify(1, postRequestedFor(urlEqualTo("/psp/v1/authorizations"))
                 .withHeader("Idempotency-Key", equalTo("auth-" + paymentId)));
 
-        paymentApplicationService.authorizePending(paymentId);
+        assertThat(paymentApplicationService.authorizePending(paymentId, eventId)).isTrue();
         assertThat(jdbcTemplate.queryForObject("select status from payment where id = ?",
                 String.class, paymentId)).isEqualTo("AUTHORIZED");
         assertThat(jdbcTemplate.queryForObject(
                 "select count(*) from outbox_event where aggregate_id = ? and event_type = 'payment.authorized'",
                 Integer.class, paymentId)).isEqualTo(1);
+        assertThat(processedCount(eventId)).isEqualTo(1);
         PSP.verify(2, postRequestedFor(urlEqualTo("/psp/v1/authorizations"))
                 .withHeader("Idempotency-Key", equalTo("auth-" + paymentId)));
+    }
+
+    private int processedCount(UUID eventId) {
+        return jdbcTemplate.queryForObject(
+                "select count(*) from payment_processed_event where consumer = 'payments-authorization' and event_id = ?",
+                Integer.class, eventId);
     }
 }

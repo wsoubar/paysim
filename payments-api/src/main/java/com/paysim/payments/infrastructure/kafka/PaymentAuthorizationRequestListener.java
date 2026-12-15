@@ -36,9 +36,12 @@ public class PaymentAuthorizationRequestListener {
         }
         UUID aggregateId = UUID.fromString(envelope.path("aggregate_id").asText());
         UUID paymentId = UUID.fromString(envelope.path("data").path("payment_id").asText());
+        UUID eventId = UUID.fromString(envelope.path("event_id").asText());
         if (!aggregateId.equals(paymentId) || !aggregateId.toString().equals(record.key())) {
             throw new IllegalArgumentException("Kafka key, aggregate_id and data.payment_id must match");
         }
-        paymentApplicationService.authorizePending(paymentId);
+        if (!paymentApplicationService.authorizePending(paymentId, eventId)) {
+            throw new IllegalStateException("Authorization outcome is indeterminate for event " + eventId);
+        }
     }
 }
