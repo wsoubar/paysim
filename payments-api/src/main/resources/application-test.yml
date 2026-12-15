@@ -3,12 +3,25 @@ spring:
     hikari:
       maximum-pool-size: 10
       minimum-idle: 1
+  kafka:
+    admin:
+      # Testes não sobem broker: os tópicos são validados no stack Compose.
+      auto-create: false
 
 paysim:
   security:
     admin-api-key: test-admin-key
   idempotency:
     ttl: PT24H
+  outbox:
+    relay:
+      # Manual nos testes: quem exercita o relay chama o serviço (e sobe o
+      # broker), para não haver corrida com o scheduler.
+      enabled: false
+      ack-timeout: PT2S
+      claim-lease: PT10S
+      batch-size: 50
+      poll-delay-ms: 1000
   psp:
     connect-timeout: PT1S
     read-timeout: PT0.5S

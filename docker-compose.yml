@@ -19,6 +19,32 @@ services:
       retries: 10
       start_period: 10s
 
+  redpanda:
+    image: redpandadata/redpanda:v26.3.2
+    profiles: ["core"]
+    # Broker single-node de estudo (ADR-0011): dev-container desliga checks e
+    # fsync para subir barato; NÃO usar como configuração de produção.
+    # INTERNAL atende o payments-api na rede do Compose; EXTERNAL atende
+    # ferramentas no host via loopback. Sem autenticação (ambiente local).
+    command:
+      - redpanda start
+      - --mode=dev-container
+      - --kafka-addr=INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092
+      - --advertise-kafka-addr=INTERNAL://redpanda:29092,EXTERNAL://localhost:9092
+    environment:
+      # Listeners PLAINTEXT sem auth só para a rede local de estudo.
+      REDPANDA_PROTECTED_MODE: "false"
+    ports:
+      - "127.0.0.1:${REDPANDA_KAFKA_PORT:-9092}:9092"
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health -X brokers=127.0.0.1:9092"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
   payments-api:
     build:
       context: ./payments-api
@@ -30,6 +56,8 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pag}
       PAYSIM_ADMIN_API_KEY: ${PAYSIM_ADMIN_API_KEY:-dev-admin-key-change-me}
       PAYSIM_IDEMPOTENCY_TTL: ${PAYSIM_IDEMPOTENCY_TTL:-PT24H}
+      # Broker da Fase 3A: listener INTERNAL do Redpanda na rede do Compose.
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-redpanda:29092}
       # Integração com o PSP: dentro da rede do Compose, o payments-api fala
       # com o serviço psp-simulator (não com localhost).
       PSP_BASE_URL: ${PSP_BASE_URL:-http://psp-simulator:8081}
@@ -49,6 +77,8 @@ services:
       - "${PAYMENTS_API_PORT:-8080}:8080"
     depends_on:
       postgres:
+        condition: service_healthy
+      redpanda:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
@@ -79,3 +109,4 @@ services:
 
 volumes:
   postgres-data:
+  redpanda-data:

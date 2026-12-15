@@ -122,8 +122,11 @@ mesmo valor (dupla entrada).
 
 ### OutboxEvent
 
-- `id`, `aggregate_type`, `aggregate_id`, `event_type`, `event_version`,
-  `payload`, `status`, `created_at`, `published_at`
+- `id`, `event_id`, `aggregate_type`, `aggregate_id`, `event_type`,
+  `envelope_version`, `payload`, `created_at`, `published_at`, `attempts`,
+  `last_error`, `claimed_at`, `claim_token`
+- O `payload` é o envelope JSON versionado por `schema_version` (mesmo valor
+  de `envelope_version`); os detalhes estão em [`EVENTS.md`](EVENTS.md).
 
 ## Máquina de estados do pagamento
 
@@ -233,43 +236,24 @@ classe, isso será decidido em uma nova ADR.
 11. Todo pagamento é criado e consultado no escopo do comerciante autenticado;
     `merchant_id` nunca vem do cliente.
 
-## Eventos de domínio (esboço, Fase 3)
+## Eventos de domínio (Fase 3)
 
-Envelope:
+O envelope, os tópicos, a chave, os eventos implementados e as garantias de
+entrega estão documentados em [`EVENTS.md`](EVENTS.md). Resumo: nomes no
+passado em minúsculas (`payment.authorized`, `payment.declined`,
+`payment.failed`, `payment.captured`, `payment.canceled`), envelope versionado
+por `schema_version`, publicação pelo transactional outbox e entrega
+at-least-once; consumidores deduplicam por `event_id`.
 
-```json
-{
-  "event_id": "uuid",
-  "event_type": "PaymentAuthorized",
-  "event_version": 1,
-  "occurred_at": "2026-12-14T20:00:00Z",
-  "aggregate_type": "Payment",
-  "aggregate_id": "uuid",
-  "correlation_id": "uuid",
-  "causation_id": "uuid",
-  "payload": {}
-}
-```
-
-Eventos previstos:
-
-- `PaymentCreated`
-- `PaymentAuthorized`
-- `PaymentDeclined`
-- `PaymentFailed`
-- `PaymentCanceled`
-- `PaymentCaptured`
-- `PaymentSettled`
-- `PaymentRefunded`
-- `RefundConfirmed`
-- `RefundFailed`
-
-Nomes no passado, payload imutável e versionado. Consumidores devem ser
-idempotentes por `event_id`.
+`payment.authorization_requested`, o worker de autorização e o consumo
+idempotente estão planejados para as etapas 2 e 3, conforme o mesmo
+documento.
 
 ## O que este documento não define
 
 - Detalhes de contrato HTTP, headers e exemplos: ver [`API.md`](API.md).
-- Escolha de broker e formato de serialização (Fase 3).
+- Detalhes de broker, envelope e serialização de eventos: ver
+  [`EVENTS.md`](EVENTS.md) e a
+  [ADR-0011](adr/0011-broker-redpanda-single-node.md).
 - Regras de PIX/boleto (Fase 5).
 - Refunds, ledger e conciliação (Fase 4).

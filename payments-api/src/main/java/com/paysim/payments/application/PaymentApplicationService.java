@@ -76,6 +76,7 @@ public class PaymentApplicationService {
     private final IdempotencyKeyValidator idempotencyKeyValidator;
     private final RequestHasher requestHasher;
     private final PspGateway pspGateway;
+    private final PaymentEventRecorder eventRecorder;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final TransactionTemplate transactionTemplate;
@@ -90,6 +91,7 @@ public class PaymentApplicationService {
             IdempotencyKeyValidator idempotencyKeyValidator,
             RequestHasher requestHasher,
             PspGateway pspGateway,
+            PaymentEventRecorder eventRecorder,
             ObjectMapper objectMapper,
             Clock clock,
             PlatformTransactionManager transactionManager,
@@ -102,6 +104,7 @@ public class PaymentApplicationService {
         this.idempotencyKeyValidator = idempotencyKeyValidator;
         this.requestHasher = requestHasher;
         this.pspGateway = pspGateway;
+        this.eventRecorder = eventRecorder;
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
@@ -762,8 +765,12 @@ public class PaymentApplicationService {
             Payment payment, PaymentStatus target, String reason, Instant now) {
         PaymentStatus from = payment.getStatus();
         payment.transitionTo(target, now);
+        String normalizedReason = normalize(reason);
         historyRepository.save(PaymentStatusHistory.transition(
-                payment.getId(), from, target, normalize(reason), now));
+                payment.getId(), from, target, normalizedReason, now));
+        // Na mesma transação da transição e do histórico: commit persiste os
+        // três; rollback desfaz os três.
+        eventRecorder.recordTransition(payment, from, target, normalizedReason, now);
     }
 
     private void saveAttempts(UUID paymentId, String operation, List<PspAttempt> attempts) {

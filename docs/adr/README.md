@@ -18,6 +18,7 @@ e referencia o número antigo.
 | [0008](0008-integridade-sem-fk-entre-modulos.md) | Integridade referencial sem FK entre módulos | Aceita |
 | [0009](0009-porta-e-adaptador-do-psp.md) | Porta `PspGateway` e adaptador HTTP anti-corruption do PSP | Aceita |
 | [0010](0010-politica-de-resiliencia-do-psp.md) | Política de resiliência: timeouts, retry, circuit breaker e classificação do resultado | Aceita |
+| [0011](0011-broker-redpanda-single-node.md) | Broker de eventos: Redpanda single-node com Spring Kafka | Aceita |
 
 ## Formato
 

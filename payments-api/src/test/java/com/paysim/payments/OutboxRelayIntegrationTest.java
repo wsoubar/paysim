@@ -1,0 +1,347 @@
+package com.paysim.payments;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import com.github.dockerjava.api.DockerClient;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.utility.DockerImageName;
+
+import com.paysim.AbstractIntegrationTest;
+import com.paysim.payments.application.OutboxRelay;
+import com.paysim.payments.domain.OutboxEvent;
+import com.paysim.payments.domain.OutboxEventRepository;
+import com.paysim.payments.infrastructure.kafka.PaymentKafkaTopicsConfiguration;
+
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
+
+/**
+ * Relay do outbox contra um Redpanda real (Testcontainers), com porta host
+ * fixa para o cenário de indisponibilidade usar pause/unpause do mesmo
+ * broker. O DB é compartilhado entre classes e o claim do relay é global
+ * por id: cada teste parte do outbox vazio para ser determinístico.
+ */
+class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
+
+    private static final int REDPANDA_PORT = freePort();
+
+    private static final FixedRedpanda REDPANDA = new FixedRedpanda(REDPANDA_PORT);
+
+    static {
+        REDPANDA.start();
+    }
+
+    @Autowired
+    private OutboxRelay relay;
+
+    @Autowired
+    private OutboxEventRepository outboxRepository;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @org.springframework.test.context.DynamicPropertySource
+    static void kafkaProperties(
+            org.springframework.test.context.DynamicPropertyRegistry registry) {
+        registry.add("spring.kafka.bootstrap-servers", () -> "localhost:" + REDPANDA_PORT);
+        registry.add("spring.kafka.admin.auto-create", () -> "true");
+    }
+
+    @BeforeEach
+    void clearOutbox() {
+        jdbcTemplate.update("DELETE FROM outbox_event");
+    }
+
+    @Test
+    void publishesAndMarksPublishedOnlyAfterBrokerAck() throws Exception {
+        UUID paymentId = UUID.randomUUID();
+        OutboxEvent seeded = seed(paymentId, "payment.authorized");
+        assertThat(reload(seeded.getId()).getPublishedAt()).isNull();
+        assertThat(reload(seeded.getId()).getAttempts()).isZero();
+
+        assertThat(relay.publishBatch()).isEqualTo(1);
+
+        OutboxEvent marked = reload(seeded.getId());
+        assertThat(marked.getPublishedAt()).isNotNull();
+        assertThat(marked.getAttempts()).isEqualTo(1);
+        assertThat(marked.getLastError()).isNull();
+        assertThat(marked.getClaimedAt()).isNull();
+        assertThat(marked.getClaimToken()).isNull();
+
+        List<ConsumerRecord<String, String>> records =
+                consumeUntil(Set.of(seeded.getEventId().toString()));
+        ConsumerRecord<String, String> record = records.stream()
+                .filter(r -> seeded.getEventId().toString().equals(eventIdOf(r)))
+                .findFirst()
+                .orElseThrow();
+        assertThat(record.key()).isEqualTo(paymentId.toString());
+        assertThat(eventIdOf(record)).isEqualTo(seeded.getEventId().toString());
+        assertThat(objectMapper.readTree(record.value()).get("event_type").asText())
+                .isEqualTo("payment.authorized");
+        // O timestamp de log do broker não pode ser posterior à marcação:
+        // o ACK (append no broker) aconteceu antes de published_at.
+        assertThat(Instant.ofEpochMilli(record.timestamp()))
+                .isBeforeOrEqualTo(marked.getPublishedAt().plusMillis(50));
+    }
+
+    @Test
+    void recoversAfterBrokerUnavailableWithoutLaterEventOvertaking() throws Exception {
+        UUID paymentId = UUID.randomUUID();
+        OutboxEvent first = seed(paymentId, "payment.authorized");
+        OutboxEvent second = seed(paymentId, "payment.captured");
+
+        pauseBroker();
+        try {
+            assertThat(relay.publishBatch()).isZero();
+            OutboxEvent failedFirst = reload(first.getId());
+            assertThat(failedFirst.getPublishedAt()).isNull();
+            assertThat(failedFirst.getAttempts()).isGreaterThanOrEqualTo(1);
+            assertThat(failedFirst.getLastError()).isNotNull();
+            assertThat(failedFirst.getClaimedAt()).isNull();
+            assertThat(failedFirst.getClaimToken()).isNull();
+
+            // Nova rodada com o broker fora: só a cabeça é tentada de novo;
+            // o evento seguinte do mesmo pagamento continua intocado.
+            assertThat(relay.publishBatch()).isZero();
+            assertThat(reload(first.getId()).getAttempts()).isGreaterThanOrEqualTo(2);
+            OutboxEvent untouchedSecond = reload(second.getId());
+            assertThat(untouchedSecond.getPublishedAt()).isNull();
+            assertThat(untouchedSecond.getAttempts()).isZero();
+        } finally {
+            unpauseBroker();
+        }
+
+        publishUntilPublished(List.of(first.getId(), second.getId()), Duration.ofSeconds(30));
+
+        assertThat(reload(first.getId()).getPublishedAt()).isNotNull();
+        assertThat(reload(first.getId()).getAttempts()).isGreaterThanOrEqualTo(3);
+        assertThat(reload(first.getId()).getLastError()).isNull();
+        assertThat(reload(second.getId()).getPublishedAt()).isNotNull();
+        assertThat(reload(second.getId()).getAttempts()).isEqualTo(1);
+
+        List<ConsumerRecord<String, String>> records = consumeUntil(Set.of(
+                first.getEventId().toString(), second.getEventId().toString()));
+        assertOrdered(records, paymentId,
+                List.of(first.getEventId().toString(), second.getEventId().toString()));
+    }
+
+    @Test
+    void concurrentRelaysPreservePerPaymentOrder() throws Exception {
+        UUID paymentA = UUID.randomUUID();
+        UUID paymentB = UUID.randomUUID();
+
+        List<OutboxEvent> a = new ArrayList<>();
+        List<OutboxEvent> b = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            a.add(seed(paymentA, "payment.authorized"));
+            b.add(seed(paymentB, "payment.captured"));
+        }
+        List<Long> ids = new ArrayList<>();
+        a.forEach(e -> ids.add(e.getId()));
+        b.forEach(e -> ids.add(e.getId()));
+
+        Callable<Void> worker = () -> {
+            Instant deadline = Instant.now().plus(Duration.ofSeconds(30));
+            while (Instant.now().isBefore(deadline)) {
+                relay.publishBatch();
+                if (allPublished(ids)) {
+                    return null;
+                }
+                Thread.sleep(20);
+            }
+            return null;
+        };
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            List<Future<Void>> futures = List.of(executor.submit(worker), executor.submit(worker));
+            for (Future<Void> future : futures) {
+                future.get(40, TimeUnit.SECONDS);
+            }
+        }
+
+        assertThat(ids).allSatisfy(id -> assertThat(reload(id).getPublishedAt()).isNotNull());
+
+        Set<String> expectedIds = new HashSet<>();
+        a.forEach(e -> expectedIds.add(e.getEventId().toString()));
+        b.forEach(e -> expectedIds.add(e.getEventId().toString()));
+        List<ConsumerRecord<String, String>> records = consumeUntil(expectedIds);
+        assertOrdered(records, paymentA,
+                a.stream().map(e -> e.getEventId().toString()).toList());
+        assertOrdered(records, paymentB,
+                b.stream().map(e -> e.getEventId().toString()).toList());
+    }
+
+    // --- helpers ---------------------------------------------------------
+
+    private OutboxEvent seed(UUID paymentId, String eventType) {
+        UUID eventId = UUID.randomUUID();
+        Instant now = Instant.now();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("payment_id", paymentId.toString());
+        data.put("status", eventType.substring("payment.".length()).toUpperCase());
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("event_id", eventId.toString());
+        envelope.put("event_type", eventType);
+        envelope.put("aggregate_type", "payment");
+        envelope.put("aggregate_id", paymentId.toString());
+        envelope.put("occurred_at", now.toString());
+        envelope.put("schema_version", 1);
+        envelope.put("data", data);
+        return outboxRepository.save(OutboxEvent.pending(
+                eventId, "payment", paymentId, eventType, 1, envelope, now));
+    }
+
+    private OutboxEvent reload(Long id) {
+        return outboxRepository.findById(id).orElseThrow();
+    }
+
+    private boolean allPublished(Collection<Long> ids) {
+        return ids.stream().allMatch(id -> reload(id).getPublishedAt() != null);
+    }
+
+    private void publishUntilPublished(Collection<Long> ids, Duration timeout)
+            throws InterruptedException {
+        Instant deadline = Instant.now().plus(timeout);
+        while (Instant.now().isBefore(deadline)) {
+            relay.publishBatch();
+            if (allPublished(ids)) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        fail("events not published within " + timeout + ": " + ids);
+    }
+
+    private List<ConsumerRecord<String, String>> consumeUntil(Set<String> expectedEventIds)
+            throws InterruptedException {
+        Properties props = new Properties();
+        props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:" + REDPANDA_PORT);
+        props.put(ConsumerConfig.GROUP_ID_CONFIG, "outbox-relay-test-" + UUID.randomUUID());
+        props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+
+        String topic = PaymentKafkaTopicsConfiguration.EVENTS_TOPIC;
+        List<ConsumerRecord<String, String>> records = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        Instant deadline = Instant.now().plusSeconds(30);
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(props)) {
+            List<TopicPartition> partitions = List.of();
+            while (partitions.isEmpty() && Instant.now().isBefore(deadline)) {
+                partitions = consumer.partitionsFor(topic).stream()
+                        .map(p -> new TopicPartition(topic, p.partition()))
+                        .toList();
+                if (partitions.isEmpty()) {
+                    Thread.sleep(100);
+                }
+            }
+            assertThat(partitions).as("partitions of " + topic).isNotEmpty();
+            consumer.assign(partitions);
+
+            while (!seen.containsAll(expectedEventIds) && Instant.now().isBefore(deadline)) {
+                for (ConsumerRecord<String, String> record : consumer.poll(Duration.ofMillis(500))) {
+                    records.add(record);
+                    seen.add(eventIdOf(record));
+                }
+            }
+        }
+        assertThat(seen).as("expected event_ids received").containsAll(expectedEventIds);
+        return records;
+    }
+
+    private String eventIdOf(ConsumerRecord<String, String> record) {
+        return objectMapper.readTree(record.value()).get("event_id").asText();
+    }
+
+    private void assertOrdered(
+            List<ConsumerRecord<String, String>> records,
+            UUID paymentId,
+            List<String> expectedEventIdsInOrder) {
+        List<ConsumerRecord<String, String>> mine = records.stream()
+                .filter(r -> paymentId.toString().equals(r.key()))
+                .toList();
+        assertThat(mine).as("records for payment " + paymentId).isNotEmpty();
+        assertThat(mine.stream().map(ConsumerRecord::partition).collect(
+                        java.util.stream.Collectors.toSet()))
+                .as("all records of one payment in a single partition")
+                .hasSize(1);
+
+        Map<String, Integer> firstIndexByEventId = new HashMap<>();
+        for (int i = 0; i < mine.size(); i++) {
+            firstIndexByEventId.putIfAbsent(eventIdOf(mine.get(i)), i);
+        }
+        int previous = -1;
+        for (String eventId : expectedEventIdsInOrder) {
+            Integer index = firstIndexByEventId.get(eventId);
+            assertThat(index).as("event %s delivered", eventId).isNotNull();
+            assertThat(index).as("event %s must not overtake its predecessor", eventId)
+                    .isGreaterThan(previous);
+            previous = index;
+        }
+    }
+
+    private void pauseBroker() {
+        dockerClient().pauseContainerCmd(REDPANDA.getContainerId()).exec();
+    }
+
+    private void unpauseBroker() {
+        dockerClient().unpauseContainerCmd(REDPANDA.getContainerId()).exec();
+    }
+
+    private static DockerClient dockerClient() {
+        return DockerClientFactory.instance().client();
+    }
+
+    private static int freePort() {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        } catch (IOException ex) {
+            throw new IllegalStateException("could not allocate a free port", ex);
+        }
+    }
+
+    private static final class FixedRedpanda extends GenericContainer<FixedRedpanda> {
+
+        FixedRedpanda(int hostPort) {
+            super(DockerImageName.parse("redpandadata/redpanda:v26.3.2"));
+            addFixedExposedPort(hostPort, 9092);
+            withCommand(
+                    "redpanda", "start",
+                    "--mode=dev-container",
+                    "--kafka-addr=PLAINTEXT://0.0.0.0:9092",
+                    "--advertise-kafka-addr=PLAINTEXT://localhost:" + hostPort);
+            withEnv("REDPANDA_PROTECTED_MODE", "false");
+            waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofMinutes(2)));
+        }
+    }
+}

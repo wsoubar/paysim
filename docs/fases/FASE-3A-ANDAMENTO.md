@@ -1,0 +1,112 @@
+# Andamento da Fase 3A
+
+- Estado atual — **etapa 1 concluída; 1.1, 1.2, 1.3 e 1.4 concluídas**.
+  Contrato HTTP síncrono intacto, conforme o plano. Etapa 2 não iniciada.
+- Base de referência — commit `55fda74` em `main` (sem commits na 3A ainda).
+- Próxima subtarefa — **2.1**, somente após instrução.
+- Validações da retomada — 1.4 validada: `docs/EVENTS.md` publicado a partir
+  do código e conferido contra envelopes reais; `make e2e` reexecutado com
+  Redpanda e relay no Compose, **9/9 cenários, E2E OK**; os cinco tipos de
+  evento implementados foram publicados (`attempts=1`, nenhum não
+  publicado) e a ordem por pagamento foi confirmada nos offsets. Pré-
+  checagem da 1.2 aprovada: nenhuma rota ativa leva a
+  `SETTLED`/`REFUNDED` (ver checkpoint).
+
+| Etapa | Estado | Evidência |
+| --- | --- | --- |
+| 0. Conferir a base | Concluída | 0.1 `make test` verde (146+18); 0.2 `make e2e` 9/9; 0.3 mapeada (ver checkpoint). |
+| 1. Outbox e broker | Concluída | 1.1: `V7__outbox_event` e eventos na tx das transições, com commit/rollback verdes. 1.2: Redpanda v26.3.2 no `core`, Spring Kafka, tópicos (3 partições, RF1, chave `payment_id`), ADR-0011. 1.3: relay em lotes (cabeça por pagamento + lease V8), `acks=all`/idempotente, `published_at` só após ACK, com testes de recuperação e concorrência. 1.4: `docs/EVENTS.md` com envelope/tópicos/chave/versionamento/gatilhos/garantias, conferido no JSON real; `make e2e` 9/9 e eventos publicados (ver checkpoint). |
+| 2. Autorização assíncrona | Pendente | Aguarda instrução (2.1). |
+| 3. Duplicatas, falhas e conciliação | Pendente | |
+| 4. Recuperação integrada e revisão | Pendente | |
+
+## Último checkpoint
+
+Preencha ou atualize antes de editar e depois de cada avanço verificável.
+Registre o último comando concluído e o próximo comando independente.
+
+- Subtarefa e estado — **1.4 concluída**: `docs/EVENTS.md` criado com base no
+  código e nos testes, documentando os tópicos, a chave `payment_id`, o
+  envelope, o versionamento (`schema_version`), os gatilhos dos cinco
+  eventos, as garantias de entrega e ordenação, a expiração do lease e a
+  republicação após ACK sem marcação. `payment.authorization_requested` e o
+  consumo idempotente estão marcados como planejados (etapas 2 e 3). Nomes
+  de campos conferidos no JSON real publicado, inclusive o campo de versão.
+  Sem mudança de contrato HTTP, sem alteração de código e sem commits.
+  Stack encerrado com `make down` após o e2e (volumes preservados).
+- Arquivos tocados — `docs/EVENTS.md` (novo); `docs/DOMAIN.md` (seção de
+  eventos e descrição do `OutboxEvent` atualizadas para apontar para
+  `EVENTS.md` e refletir `schema_version`/colunas reais); este registro.
+  As subtarefas 1.1–1.3 seguem no working tree, sem commit.
+- Comando, resultado e evidência —
+  - Validação adicional: uma segunda execução do `make e2e` também
+    retornou código 0 com os nove cenários aprovados; o circuit breaker
+    aberto respondeu em 61 ms. A leitura de uma mensagem de
+    `payments.events` via `rpk` confirmou `schema_version: 1` e igualdade
+    entre a chave Kafka, `aggregate_id` e `data.payment_id`.
+  - Conteúdo do doc: tabela dos tópicos (`payments.events` implementado;
+    `payments.authorization-requests` planejado, 3 partições, RF1, chave
+    `payment_id`), campos do envelope e de `data`, exemplo real de
+    `payment.authorized`, tabela de gatilhos, seção de gravação/entrega
+    (outbox na mesma tx, claim `FOR UPDATE SKIP LOCKED`, `acks=all`,
+    produtor idempotente, ACK com prazo), expiração do lease (`PT30S`;
+    `PT10S` em teste), janela de republicação após ACK sem marcação
+    (at-least-once; dedup por `event_id` na etapa 3) e regras de
+    versionamento.
+  - Conferência no JSON real: o e2e publicou envelopes com as chaves de
+    topo `event_id`, `event_type`, `aggregate_type`, `aggregate_id`,
+    `occurred_at`, `schema_version` e `data`; em `data`, `payment_id`,
+    `merchant_id`, `status`, `previous_status`, `amount_cents`, `currency`,
+    `psp_reference`, `decline_code` e `reason`. O campo de versão é
+    **`schema_version` (`1`)** no JSON; a coluna do banco é
+    `outbox_event.envelope_version`. `psp_reference` e `decline_code` são os
+    únicos campos anuláveis observados. A ordem das chaves varia porque o
+    `payload` é `jsonb`; consumidores devem acessar por nome.
+  - `make e2e` (log `/tmp/opencode/make-e2e-3a-1.4.log`): **9/9 cenários,
+    “E2E OK: todos os cenários da Fase 2 passaram”**, com o stack do
+    Compose contendo Redpanda e o relay do outbox. O e2e em si não afirma o
+    broker; a validação de eventos foi feita em seguida com `psql` e
+    `rpk topic consume`.
+  - Eventos reais no broker: os cinco tipos implementados
+    (`payment.authorized`, `payment.declined`, `payment.failed`,
+    `payment.captured`, `payment.canceled`) foram consumidos de
+    `payments.events` (log bruto `/tmp/opencode/events-raw-1.4.log`). No
+    banco, **0 eventos não publicados** e todos os publicados com
+    `attempts=1`.
+  - Ordem por pagamento no broker real: `e43ae520-…` teve
+    `payment.authorized` na partição 2, offset 1, e `payment.captured` na
+    partição 2, offset 2; `85af760f-…` teve `payment.authorized` na
+    partição 0, offset 0, e `payment.canceled` na partição 0, offset 1 —
+    mesma partição por `payment_id` e ordem de gravação preservada.
+  - `make test` não foi reexecutado nesta subtarefa (mudança somente de
+    documentação); o último resultado segue **156 + 18, zero skipped**
+    (log `/tmp/opencode/make-test-3a-1.3.log`). Stack encerrado com
+    `make down`; volumes preservados.
+  - Histórico: 1.3 entregou o relay com Redpanda real nos testes e no
+    stack (logs `/tmp/opencode/mvn-1.3-relay.log`,
+    `make-up-3a-1.3.log`, `validate-relay-stack-1.3.log`,
+    `make-test-3a-1.3.log`). 1.2 entregou Redpanda/Spring Kafka/tópicos/
+    ADR-0011 (`make-up-3a-1.2.log`, `make-test-3a-1.2.log`). 1.1 entregou a
+    V7 e os eventos na tx das transições, com cancel-unknown→reconcile
+    gravando `payment.canceled` uma única vez
+    (`mvn-1.1-focused.log`, `make-test-3a-1.1.log`). Pré-checagem da 1.2:
+    nenhuma rota ativa leva a `SETTLED`/`REFUNDED` (só domínio +
+    `PaymentStatusTest` direto, sem o recorder).
+- Processo ainda em execução ou bloqueio — nenhum. Stack Compose encerrado
+  após o e2e.
+- Próxima ação — **etapa 2 aguarda instrução**, começando pela **2.1**.
+  Registrado para a etapa 2:
+  - **Teste direto de PSP fora de transação (L1):** afirmar que, durante a
+    chamada ao gateway, não há transação vinculada à thread
+    (`TransactionSynchronizationManager.isActualTransactionActive() == false`)
+    no worker.
+  - **Regressão L2 (mesma chave após falha):** repetir a criação com a
+    mesma `Idempotency-Key` após falha do worker deve seguir vinculada ao
+    pagamento original, sem gerar outra autorização efetiva no PSP. Hoje,
+    no fluxo síncrono, a falha da tx2 libera a reserva e a repetição cria
+    novo pagamento/nova autorização — corrigir na 2.2 e comprovar com esse
+    teste.
+  - Restam de L2/L3 para as etapas seguintes: variante `DECLINED` com
+    falha na tx2 e demais pontos de falha; arestas de reconcile
+    (`no_state_change` quando o PSP não capturou; `CAPTURED`/`CANCELED` a
+    partir de `PENDING`) — cobrir na 3.3; cancel-unknown no e2e na 2.3.
