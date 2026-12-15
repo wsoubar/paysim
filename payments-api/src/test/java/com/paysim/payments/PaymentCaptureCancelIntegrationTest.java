@@ -61,11 +61,12 @@ class PaymentCaptureCancelIntegrationTest extends AbstractIntegrationTest {
         PSP.stubFor(post(urlEqualTo("/psp/v1/authorizations"))
                 .atPriority(1)
                 .willReturn(json(201, authorizationBody("DECLINED", "insufficient_funds"))));
-        String declinedId = api.post(
+        TestHttpClient.Response declined = api.post(
                 "/v1/payments",
                 paymentBody(1_005, "tok_declined_cap"),
-                idempotentHeaders(merchant.apiKey(), "cap-declined"))
-                .json().get("id").asText();
+                idempotentHeaders(merchant.apiKey(), "cap-declined"));
+        authorizePayment(declined);
+        String declinedId = declined.json().get("id").asText();
 
         TestHttpClient.Response response = api.post(
                 "/v1/payments/" + declinedId + "/capture",
@@ -162,7 +163,7 @@ class PaymentCaptureCancelIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(1_000, "tok_shared_op"),
                 idempotentHeaders(merchant.apiKey(), key));
-        assertThat(created.status()).isEqualTo(201);
+        authorizePayment(created);
         String paymentId = created.json().get("id").asText();
 
         TestHttpClient.Response captured = api.post(
@@ -210,6 +211,7 @@ class PaymentCaptureCancelIntegrationTest extends AbstractIntegrationTest {
                 paymentBody(1_000, "tok_timeout_cancel"),
                 idempotentHeaders(merchant.apiKey(), "cancel-local-create"));
         String paymentId = created.json().get("id").asText();
+        assertThat(created.status()).isEqualTo(202);
         assertThat(created.json().get("status").asText()).isEqualTo("PENDING");
         assertThat(created.json().get("psp_reference").isNull()).isTrue();
 
@@ -231,11 +233,12 @@ class PaymentCaptureCancelIntegrationTest extends AbstractIntegrationTest {
         PSP.stubFor(post(urlEqualTo("/psp/v1/authorizations"))
                 .atPriority(1)
                 .willReturn(json(201, authorizationBody("DECLINED", "insufficient_funds"))));
-        String declinedId = api.post(
+        TestHttpClient.Response declined = api.post(
                 "/v1/payments",
                 paymentBody(1_005, "tok_declined_cancel"),
-                idempotentHeaders(merchant.apiKey(), "cancel-declined"))
-                .json().get("id").asText();
+                idempotentHeaders(merchant.apiKey(), "cancel-declined"));
+        authorizePayment(declined);
+        String declinedId = declined.json().get("id").asText();
 
         TestHttpClient.Response response = api.post(
                 "/v1/payments/" + declinedId + "/cancel",
@@ -306,8 +309,7 @@ class PaymentCaptureCancelIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(1_000, "tok_" + key.replace('-', '_')),
                 idempotentHeaders(merchant.apiKey(), key));
-        assertThat(created.status()).as(created.body()).isEqualTo(201);
-        assertThat(created.json().get("status").asText()).isEqualTo("AUTHORIZED");
+        authorizePayment(created);
         return created.json().get("id").asText();
     }
 }

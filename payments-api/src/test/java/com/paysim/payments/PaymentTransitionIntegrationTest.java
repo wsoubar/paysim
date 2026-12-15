@@ -31,12 +31,15 @@ class PaymentTransitionIntegrationTest extends AbstractIntegrationTest {
                 paymentBody(3_501, "tok_transition_1"),
                 idempotentHeaders(merchant.apiKey(), "transition-1"));
 
-        assertThat(created.status()).as(created.body()).isEqualTo(201);
-        assertThat(created.json().get("status").asText()).isEqualTo("AUTHORIZED");
-        assertThat(created.json().get("psp_reference").asText())
+        authorizePayment(created);
+        assertThat(created.json().get("status").asText()).isEqualTo("PENDING");
+        String paymentId = created.json().get("id").asText();
+        TestHttpClient.Response authorized = api.get(
+                "/v1/payments/" + paymentId, merchantHeaders(merchant.apiKey()));
+        assertThat(authorized.json().get("status").asText()).isEqualTo("AUTHORIZED");
+        assertThat(authorized.json().get("psp_reference").asText())
                 .isEqualTo(DEFAULT_PSP_REFERENCE);
 
-        String paymentId = created.json().get("id").asText();
         List<Map<String, Object>> history = jdbcTemplate.queryForList(
                 "select from_status, to_status, reason from payment_status_history "
                         + "where payment_id = ? order by id",
@@ -65,9 +68,12 @@ class PaymentTransitionIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(1_005, "tok_declined"),
                 idempotentHeaders(merchant.apiKey(), "decline-1"));
-        assertThat(declined.status()).as(declined.body()).isEqualTo(201);
-        assertThat(declined.json().get("status").asText()).isEqualTo("DECLINED");
-        assertThat(declined.json().get("decline_code").asText())
+        authorizePayment(declined);
+        TestHttpClient.Response declinedPayment = api.get(
+                "/v1/payments/" + declined.json().get("id").asText(),
+                merchantHeaders(merchant.apiKey()));
+        assertThat(declinedPayment.json().get("status").asText()).isEqualTo("DECLINED");
+        assertThat(declinedPayment.json().get("decline_code").asText())
                 .isEqualTo("insufficient_funds");
         PSP.verify(1, postRequestedFor(urlEqualTo("/psp/v1/authorizations")));
 
@@ -79,9 +85,12 @@ class PaymentTransitionIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(1_000, "tok_rejected"),
                 idempotentHeaders(merchant.apiKey(), "rejected-1"));
-        assertThat(failed.status()).as(failed.body()).isEqualTo(201);
-        assertThat(failed.json().get("status").asText()).isEqualTo("FAILED");
-        assertThat(failed.json().get("last_psp_error").asText()).isEqualTo("psp_http_422");
+        authorizePayment(failed);
+        TestHttpClient.Response failedPayment = api.get(
+                "/v1/payments/" + failed.json().get("id").asText(),
+                merchantHeaders(merchant.apiKey()));
+        assertThat(failedPayment.json().get("status").asText()).isEqualTo("FAILED");
+        assertThat(failedPayment.json().get("last_psp_error").asText()).isEqualTo("psp_http_422");
 
         List<Map<String, Object>> attempts = jdbcTemplate.queryForList(
                 "select operation, outcome, error_code, http_status from payment_attempt "
@@ -109,10 +118,13 @@ class PaymentTransitionIntegrationTest extends AbstractIntegrationTest {
                 paymentBody(1_051, "tok_timeout"),
                 idempotentHeaders(merchant.apiKey(), "timeout-1"));
 
-        assertThat(created.status()).as(created.body()).isEqualTo(201);
+        authorizePayment(created);
+        TestHttpClient.Response current = api.get(
+                "/v1/payments/" + created.json().get("id").asText(),
+                merchantHeaders(merchant.apiKey()));
         assertThat(created.json().get("status").asText()).isEqualTo("PENDING");
-        assertThat(created.json().get("psp_reference").isNull()).isTrue();
-        assertThat(created.json().get("last_psp_error").asText()).isEqualTo("psp_timeout");
+        assertThat(current.json().get("psp_reference").isNull()).isTrue();
+        assertThat(current.json().get("last_psp_error").asText()).isEqualTo("psp_timeout");
 
         String paymentId = created.json().get("id").asText();
 
@@ -164,6 +176,7 @@ class PaymentTransitionIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(1_000, "tok_timeout_lost"),
                 idempotentHeaders(merchant.apiKey(), "lost-1"));
+        authorizePayment(created);
         String paymentId = created.json().get("id").asText();
         assertThat(created.json().get("status").asText()).isEqualTo("PENDING");
 
@@ -210,8 +223,9 @@ class PaymentTransitionIntegrationTest extends AbstractIntegrationTest {
                 paymentBody(1_052, "tok_intermittent"),
                 idempotentHeaders(merchant.apiKey(), "intermittent-1"));
 
-        assertThat(created.status()).as(created.body()).isEqualTo(201);
-        assertThat(created.json().get("status").asText()).isEqualTo("AUTHORIZED");
+        authorizePayment(created);
+        assertThat(created.status()).as(created.body()).isEqualTo(202);
+        assertThat(created.json().get("status").asText()).isEqualTo("PENDING");
 
         List<Map<String, Object>> attempts = jdbcTemplate.queryForList(
                 "select outcome, http_status from payment_attempt "
@@ -273,7 +287,7 @@ class PaymentTransitionIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(3_500, "tok_" + key.replace('-', '_')),
                 idempotentHeaders(merchant.apiKey(), key));
-        assertThat(response.status()).as(response.body()).isEqualTo(201);
+        authorizePayment(response);
         return response.json().get("id").asText();
     }
 }

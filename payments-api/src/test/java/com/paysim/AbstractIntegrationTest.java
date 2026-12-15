@@ -60,6 +60,9 @@ public abstract class AbstractIntegrationTest {
     @Autowired
     protected JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private com.paysim.payments.application.PaymentApplicationService paymentService;
+
     protected TestHttpClient api;
 
     @DynamicPropertySource
@@ -117,6 +120,11 @@ public abstract class AbstractIntegrationTest {
         UUID id = UUID.fromString(response.json().get("id").asText());
         String apiKey = response.json().get("api_key").asText();
         return new CreatedMerchant(id, apiKey);
+    }
+
+    protected void authorizePayment(TestHttpClient.Response created) {
+        assertThat(created.status()).as(created.body()).isEqualTo(202);
+        paymentService.authorizePending(UUID.fromString(created.json().get("id").asText()));
     }
 
     protected static String bearer(String apiKey) {

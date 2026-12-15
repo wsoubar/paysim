@@ -35,27 +35,29 @@ class PaymentOutboxIntegrationTest extends AbstractIntegrationTest {
                 paymentBody(1_000, "tok_outbox_commit"),
                 idempotentHeaders(merchant.apiKey(), "outbox-commit"));
 
-        assertThat(created.status()).as(created.body()).isEqualTo(201);
-        assertThat(created.json().get("status").asText()).isEqualTo("AUTHORIZED");
+        authorizePayment(created);
         String paymentId = created.json().get("id").asText();
 
+        assertThat(countEvents(paymentId, "payment.authorization_requested")).isEqualTo(1);
         assertThat(countEvents(paymentId, "payment.authorized")).isEqualTo(1);
         assertThat(countEvents(paymentId, "payment.captured")).isZero();
         assertThat(countEvents(paymentId, "payment.canceled")).isZero();
 
         String envelopeType = jdbcTemplate.queryForObject(
-                "select payload->>'event_type' from outbox_event where aggregate_id = ?",
+                "select payload->>'event_type' from outbox_event "
+                        + "where aggregate_id = ? and event_type = 'payment.authorized'",
                 String.class, UUID.fromString(paymentId));
         assertThat(envelopeType).isEqualTo("payment.authorized");
 
         Integer schemaVersion = jdbcTemplate.queryForObject(
                 "select (payload->>'schema_version')::int from outbox_event "
-                        + "where aggregate_id = ?",
+                        + "where aggregate_id = ? and event_type = 'payment.authorized'",
                 Integer.class, UUID.fromString(paymentId));
         assertThat(schemaVersion).isEqualTo(1);
 
         String dataStatus = jdbcTemplate.queryForObject(
-                "select payload->'data'->>'status' from outbox_event where aggregate_id = ?",
+                "select payload->'data'->>'status' from outbox_event "
+                        + "where aggregate_id = ? and event_type = 'payment.authorized'",
                 String.class, UUID.fromString(paymentId));
         assertThat(dataStatus).isEqualTo("AUTHORIZED");
 
@@ -63,7 +65,7 @@ class PaymentOutboxIntegrationTest extends AbstractIntegrationTest {
                 "select count(*) from outbox_event "
                         + "where aggregate_id = ? and published_at is null",
                 Integer.class, UUID.fromString(paymentId));
-        assertThat(unpublished).isEqualTo(1);
+        assertThat(unpublished).isEqualTo(2);
     }
 
     @Test
@@ -79,8 +81,7 @@ class PaymentOutboxIntegrationTest extends AbstractIntegrationTest {
                 paymentBody(1_005, "tok_outbox_declined"),
                 idempotentHeaders(merchant.apiKey(), "outbox-declined"));
 
-        assertThat(created.status()).as(created.body()).isEqualTo(201);
-        assertThat(created.json().get("status").asText()).isEqualTo("DECLINED");
+        authorizePayment(created);
         String paymentId = created.json().get("id").asText();
 
         assertThat(countEvents(paymentId, "payment.declined")).isEqualTo(1);
@@ -88,12 +89,10 @@ class PaymentOutboxIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void rollbackUndoesTransitionAndEvent() {
+    void rollbackUndoesCreationAndAuthorizationRequest() {
         CreatedMerchant merchant = createMerchant("Loja Outbox Rollback");
 
-        // Falha ao completar a idempotência dentro da tx2 (que aplica o
-        // resultado do PSP e grava o evento): a transação inteira desfaz.
-        Mockito.doThrow(new IllegalStateException("simulated tx2 failure"))
+        Mockito.doThrow(new IllegalStateException("simulated creation failure"))
                 .when(idempotencyStore)
                 .complete(Mockito.any(), Mockito.anyInt(), Mockito.any());
 
@@ -110,18 +109,13 @@ class PaymentOutboxIntegrationTest extends AbstractIntegrationTest {
             Mockito.clearInvocations(idempotencyStore);
         }
 
-        String paymentId = jdbcTemplate.queryForObject(
-                "select id::text from payment where merchant_id = ? limit 1",
-                String.class, merchant.id());
-
-        // A tx1 commitou o PENDING; a tx2 desfeita não deixou transição
-        // aplicada nem evento no outbox.
-        String status = jdbcTemplate.queryForObject(
-                "select status from payment where id = ?",
-                String.class, UUID.fromString(paymentId));
-        assertThat(status).isEqualTo("PENDING");
-        assertThat(countEvents(paymentId, "payment.authorized")).isZero();
-        assertThat(countAllEvents(paymentId)).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from payment where merchant_id = ?",
+                Integer.class, merchant.id())).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from outbox_event where payload->'data'->>'merchant_id' = ?",
+                Integer.class, merchant.id().toString())).isZero();
+        assertThat(idempotencyStore.find(merchant.id(), "CREATE_PAYMENT", "outbox-rollback")).isEmpty();
     }
 
     @Test
@@ -192,8 +186,7 @@ class PaymentOutboxIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(1_000, "tok_outbox_authorized"),
                 idempotentHeaders(merchant.apiKey(), key));
-        assertThat(created.status()).as(created.body()).isEqualTo(201);
-        assertThat(created.json().get("status").asText()).isEqualTo("AUTHORIZED");
+        authorizePayment(created);
         return created.json().get("id").asText();
     }
 
@@ -205,10 +198,4 @@ class PaymentOutboxIntegrationTest extends AbstractIntegrationTest {
         return count == null ? 0 : count;
     }
 
-    private int countAllEvents(String paymentId) {
-        Integer count = jdbcTemplate.queryForObject(
-                "select count(*) from outbox_event where aggregate_id = ?",
-                Integer.class, UUID.fromString(paymentId));
-        return count == null ? 0 : count;
-    }
 }

@@ -119,37 +119,7 @@ public class PaymentApplicationService {
 
         Reservation reservation = reserveCreate(
                 merchantId, idempotencyKey, requestHash, request);
-        if (reservation.replay() != null) {
-            return reservation.replay();
-        }
-
-        PspCallResult result;
-        try {
-            result = pspGateway.authorize(new PspAuthorizationCommand(
-                    reservation.paymentId(),
-                    request.amountCents(),
-                    request.currency(),
-                    request.paymentToken(),
-                    normalize(request.description())));
-        } catch (RuntimeException ex) {
-            idempotencyStore.release(reservation.reservationId());
-            throw ex;
-        }
-
-        try {
-            return transactionTemplate.execute(status -> {
-                Payment payment = paymentRepository.findById(reservation.paymentId())
-                        .orElseThrow(() -> paymentNotFound(reservation.paymentId()));
-                if (payment.getStatus() == PaymentStatus.PENDING) {
-                    applyAuthorizationResult(payment, result);
-                    paymentRepository.save(payment);
-                }
-                return completed(reservation.reservationId(), payment, 201);
-            });
-        } catch (RuntimeException ex) {
-            releaseQuietly(reservation.reservationId());
-            throw ex;
-        }
+        return reservation.replay();
     }
 
     /** Processa autorização de pagamento PENDING; a chamada externa ocorre sem tx. */
@@ -379,8 +349,9 @@ public class PaymentApplicationService {
                         paymentId,
                         now,
                         expiresAt)) {
-                    createPendingPayment(paymentId, merchantId, request, now);
-                    return Reservation.ofCreated(reservationId, paymentId);
+                    Payment payment = createPendingPayment(paymentId, merchantId, request, now);
+                    eventRecorder.recordAuthorizationRequested(payment, now);
+                    return Reservation.ofResponse(completed(reservationId, payment, 202));
                 }
 
                 IdempotencyStore.IdempotencyRow existing = idempotencyStore
@@ -393,8 +364,9 @@ public class PaymentApplicationService {
                 if (!existing.expiresAt().isAfter(now)) {
                     idempotencyStore.takeOver(
                             existing.id(), requestHash, paymentId, now, expiresAt);
-                    createPendingPayment(paymentId, merchantId, request, now);
-                    return Reservation.ofCreated(existing.id(), paymentId);
+                    Payment payment = createPendingPayment(paymentId, merchantId, request, now);
+                    eventRecorder.recordAuthorizationRequested(payment, now);
+                    return Reservation.ofResponse(completed(existing.id(), payment, 202));
                 }
                 if (!existing.requestHash().equals(requestHash)) {
                     throw idempotencyConflict();
@@ -402,7 +374,7 @@ public class PaymentApplicationService {
                 if (existing.responseStatus() == null || existing.responseBody() == null) {
                     return Reservation.ofInProgress(existing.id(), existing.resourceId());
                 }
-                return Reservation.ofReplay(replayOf(existing));
+                return Reservation.ofResponse(replayOf(existing));
             });
 
             if (outcome.replay() != null) {
@@ -415,7 +387,7 @@ public class PaymentApplicationService {
                 IdempotentResponse replay = awaitCompletion(
                         merchantId, CREATE_OPERATION, idempotencyKey);
                 if (replay != null) {
-                    return Reservation.ofReplay(replay);
+                    return Reservation.ofResponse(replay);
                 }
                 continue;
             }
@@ -468,7 +440,7 @@ public class PaymentApplicationService {
                 if (existing.responseStatus() == null || existing.responseBody() == null) {
                     return Reservation.ofInProgress(existing.id(), existing.resourceId());
                 }
-                return Reservation.ofReplay(replayOf(existing));
+                return Reservation.ofResponse(replayOf(existing));
             });
 
             if (outcome.replay() != null) {
@@ -481,7 +453,7 @@ public class PaymentApplicationService {
                 IdempotentResponse replay = awaitCompletion(
                         merchantId, operation, idempotencyKey);
                 if (replay != null) {
-                    return Reservation.ofReplay(replay);
+                    return Reservation.ofResponse(replay);
                 }
                 continue;
             }
@@ -492,7 +464,7 @@ public class PaymentApplicationService {
                 "Could not resolve the idempotency key after retries");
     }
 
-    private void createPendingPayment(
+    private Payment createPendingPayment(
             UUID paymentId,
             UUID merchantId,
             CreatePaymentRequest request,
@@ -510,6 +482,7 @@ public class PaymentApplicationService {
 
         paymentRepository.save(payment);
         historyRepository.save(PaymentStatusHistory.creation(payment.getId(), now));
+        return payment;
     }
 
     private void applyAuthorizationResult(Payment payment, PspCallResult result) {
@@ -909,7 +882,7 @@ public class PaymentApplicationService {
             return new Reservation(reservationId, paymentId, null, false, false);
         }
 
-        static Reservation ofReplay(IdempotentResponse replay) {
+        static Reservation ofResponse(IdempotentResponse replay) {
             return new Reservation(null, replay.paymentId(), replay, false, false);
         }
 

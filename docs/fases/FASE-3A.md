@@ -4,9 +4,10 @@ A Fase 2 está concluída. Este plano detalha a primeira parte da Fase 3 de
 [PHASES.md](../PHASES.md). Webhooks de entrada e saída ficam para a Fase 3B.
 Ledger e estornos ficam para a Fase 4.
 
-O agente `pag_luna` (GPT-6 Luna) executa as subtarefas a partir da etapa 2,
-sob revisão do Codex. O plano e o [registro de retomada](FASE-3A-ANDAMENTO.md)
-ficam no checkout para que outra sessão possa continuar com o mesmo contexto.
+O agente `pag_luna` (GPT-6 Luna) e outros agentes Luna executam frentes
+independentes e pequenas, sob revisão do Codex. O plano e o
+[registro de retomada](FASE-3A-ANDAMENTO.md) ficam no checkout para que
+outra sessão possa continuar com o mesmo contexto.
 
 ## Como executar e retomar
 
@@ -31,8 +32,9 @@ ficam no checkout para que outra sessão possa continuar com o mesmo contexto.
    cada etapa. Rode `make e2e` quando mudar o fluxo integrado e nos marcos
    listados abaixo. Registre explicitamente validações pendentes ou
    bloqueadas. Ao fechar uma etapa, mostre a saída real dos testes e o diff
-   resumido. Faça um commit apenas com autorização explícita e aguarde a
-   próxima instrução.
+   resumido. Faça um commit por subtarefa validada. No fechamento da 3A,
+   faça push dos commits. As tags `fase-N` marcam fases completas, e
+   `fase-3` fica para quando a 3B também estiver concluída.
 
 ## 0. Conferir a base
 

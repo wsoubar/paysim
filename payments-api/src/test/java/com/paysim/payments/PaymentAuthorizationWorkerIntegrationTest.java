@@ -37,9 +37,7 @@ class PaymentAuthorizationWorkerIntegrationTest extends AbstractIntegrationTest 
         doAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             PspAuthorizationCommand command = invocation.getArgument(0);
-            if (calls.getAndIncrement() == 0) {
-                return PspCallResult.unknown("timeout", "unknown", List.of());
-            }
+            calls.incrementAndGet();
             assertThat(command.pspIdempotencyKey()).isEqualTo("auth-" + command.paymentId());
             return PspCallResult.resolved(PspStatus.AUTHORIZED, "psp_worker_auth", null, List.of());
         }).when(pspGateway).authorize(any(PspAuthorizationCommand.class));
@@ -47,9 +45,10 @@ class PaymentAuthorizationWorkerIntegrationTest extends AbstractIntegrationTest 
         TestHttpClient.Response created = api.post("/v1/payments",
                 paymentBody(1_000, "tok_worker_auth"),
                 idempotentHeaders(merchant.apiKey(), "worker-unknown"));
-        assertThat(created.status()).as(created.body()).isEqualTo(201);
+        assertThat(created.status()).as(created.body()).isEqualTo(202);
         UUID paymentId = UUID.fromString(created.json().get("id").asText());
         assertThat(created.json().get("status").asText()).isEqualTo("PENDING");
+        assertThat(calls).hasValue(0);
 
         paymentApplicationService.authorizePending(paymentId);
         paymentApplicationService.authorizePending(paymentId);
@@ -63,8 +62,8 @@ class PaymentAuthorizationWorkerIntegrationTest extends AbstractIntegrationTest 
         assertThat(jdbcTemplate.queryForObject(
                 "select count(*) from outbox_event where aggregate_id = ? and event_type = 'payment.authorized'",
                 Integer.class, paymentId)).isEqualTo(1);
-        assertThat(calls).hasValue(2);
-        verify(pspGateway, org.mockito.Mockito.times(2)).authorize(any(PspAuthorizationCommand.class));
+        assertThat(calls).hasValue(1);
+        verify(pspGateway).authorize(any(PspAuthorizationCommand.class));
     }
 
     @Test
@@ -75,6 +74,7 @@ class PaymentAuthorizationWorkerIntegrationTest extends AbstractIntegrationTest 
         TestHttpClient.Response created = api.post("/v1/payments",
                 paymentBody(1_000, "tok_worker_unknown"),
                 idempotentHeaders(merchant.apiKey(), "worker-unknown-only"));
+        assertThat(created.status()).as(created.body()).isEqualTo(202);
         UUID paymentId = UUID.fromString(created.json().get("id").asText());
 
         paymentApplicationService.authorizePending(paymentId);
@@ -86,7 +86,7 @@ class PaymentAuthorizationWorkerIntegrationTest extends AbstractIntegrationTest 
                 "select count(*) from payment_status_history where payment_id = ?",
                 Integer.class, paymentId)).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject(
-                "select count(*) from outbox_event where aggregate_id = ?",
-                Integer.class, paymentId)).isZero();
+                "select event_type from outbox_event where aggregate_id = ?",
+                String.class, paymentId)).isEqualTo("payment.authorization_requested");
     }
 }

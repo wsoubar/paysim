@@ -126,8 +126,11 @@ public class OutboxRelay {
 
     private void publish(OutboxEvent event) throws Exception {
         String value = objectMapper.writeValueAsString(event.getPayload());
+        String topic = PaymentEventRecorder.AUTHORIZATION_REQUESTED.equals(event.getEventType())
+                ? PaymentKafkaTopicsConfiguration.AUTHORIZATION_REQUESTS_TOPIC
+                : PaymentKafkaTopicsConfiguration.EVENTS_TOPIC;
         kafkaTemplate
-                .send(PaymentKafkaTopicsConfiguration.EVENTS_TOPIC,
+                .send(topic,
                         event.getAggregateId().toString(), value)
                 .get(ackTimeout.toMillis(), TimeUnit.MILLISECONDS);
     }

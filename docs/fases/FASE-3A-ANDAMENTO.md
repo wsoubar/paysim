@@ -1,9 +1,9 @@
 # Andamento da Fase 3A
 
-- Estado atual — **etapa 2 em andamento, subtarefa 2.1 concluída**.
-  A criação por HTTP continua síncrona.
-- Base de referência — commit `00c3a6a` em `main`, fechamento da etapa 1.
-- Próxima subtarefa — **2.2**, após instrução.
+- Estado atual — **etapa 2 em andamento, subtarefas 2.1 e 2.2 concluídas**.
+  A criação por HTTP retorna `202 Accepted` e o worker autoriza via Kafka.
+- Base da 2.2 — commit `74bb54d` em `main`, fechamento da 2.1.
+- Próxima subtarefa — **2.3**, atualizar o contrato documentado e o e2e.
 - Validações da retomada — 1.4 validada: `docs/EVENTS.md` publicado a partir
   do código e conferido contra envelopes reais; `make e2e` reexecutado com
   Redpanda e relay no Compose, **9/9 cenários, E2E OK**; os cinco tipos de
@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | 0. Conferir a base | Concluída | 0.1 `make test` verde (146+18); 0.2 `make e2e` 9/9; 0.3 mapeada (ver checkpoint). |
 | 1. Outbox e broker | Concluída | 1.1: `V7__outbox_event` e eventos na tx das transições, com commit/rollback verdes. 1.2: Redpanda v26.3.2 no `core`, Spring Kafka, tópicos (3 partições, RF1, chave `payment_id`), ADR-0011. 1.3: relay em lotes (cabeça por pagamento + lease V8), `acks=all`/idempotente, `published_at` só após ACK, com testes de recuperação e concorrência. 1.4: `docs/EVENTS.md` com envelope/tópicos/chave/versionamento/gatilhos/garantias, conferido no JSON real; `make e2e` 9/9 e eventos publicados (ver checkpoint). |
-| 2. Autorização assíncrona | Em andamento | 2.1: processamento da autorização preparado e validado com PostgreSQL. 2.2: ligação com Kafka e mudança de contrato pendentes. |
+| 2. Autorização assíncrona | Em andamento | 2.1 e 2.2 validadas com PostgreSQL e Redpanda. 2.3 pendente. |
 | 3. Duplicatas, falhas e conciliação | Pendente | |
 | 4. Recuperação integrada e revisão | Pendente | |
 
@@ -24,6 +24,24 @@
 
 Preencha ou atualize antes de editar e depois de cada avanço verificável.
 Registre o último comando concluído e o próximo comando independente.
+
+- Subtarefa e estado — **2.2 concluída**. A criação grava reserva,
+  pagamento, histórico, comando e resposta na mesma transação. O relay
+  publica o comando em `payments.authorization-requests`, e o listener
+  aciona o worker. O POST retorna `202` com `Location`. Replays novos
+  preservam a resposta e a localização. Respostas legadas armazenadas
+  continuam sendo devolvidas com o status e o corpo originais.
+- Validação — `make test` executou **161 testes da API e 18 do simulador**,
+  sem falhas, erros ou testes pulados. O teste com Redpanda provou o caminho
+  do POST ao worker. O teste L2 injetou falha na transação do worker,
+  comprovou que o replay não fez nova chamada ao PSP e que reprocessar o
+  comando usa o mesmo pagamento e a mesma chave no PSP.
+- Próxima ação — 2.3. O roteiro `make e2e` ainda espera o contrato antigo;
+  atualizá-lo para consultar o resultado com prazo máximo e rodá-lo junto
+  com a revisão do contrato HTTP. A corrida entre worker, cancelamento e
+  conciliação ainda requer teste dedicado.
+
+## Evidência da subtarefa 2.1
 
 - Subtarefa e estado — **2.1 concluída**. Preparado `authorizePending(UUID)`
   em `PaymentApplicationService`: leitura inicial para filtrar estados que

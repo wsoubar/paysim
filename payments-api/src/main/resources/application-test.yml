@@ -9,6 +9,9 @@ spring:
       auto-create: false
 
 paysim:
+  kafka:
+    authorization-listener:
+      enabled: false
   security:
     admin-api-key: test-admin-key
   idempotency:

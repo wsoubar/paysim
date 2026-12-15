@@ -1,12 +1,15 @@
 # Contrato de eventos de pagamentos
 
-Este documento descreve o contrato implementado na etapa 1 da Fase 3A. A criação de pagamento continua síncrona conforme o contrato HTTP da Fase 2; autorização assíncrona e o comando `payment.authorization_requested` seguem planejados para a etapa 2.
+O `POST /v1/payments` grava o pagamento `PENDING`, o histórico, a resposta
+idempotente e o comando de autorização na mesma transação. A resposta é
+`202 Accepted` com `Location` para consulta. O worker consome o comando
+publicado pelo relay e chama o PSP com a chave estável `auth-{paymentId}`.
 
 ## Tópicos e chave
 
 | Tópico | Uso | Chave | Estado |
 | --- | --- | --- | --- |
-| `payments.authorization-requests` | Comandos de autorização para o worker | `payment_id` como string | Planejado para a etapa 2; ainda não há produtor/consumidor ativo |
+| `payments.authorization-requests` | Comandos de autorização para o worker | `payment_id` como string | Implementado |
 | `payments.events` | Eventos de resultado publicados pelo relay do outbox | `payment_id` como string | Implementado |
 
 Os tópicos são criados pela aplicação com três partições e fator de replicação 1, adequado ao broker local single-node. Kafka mantém mensagens de uma chave na mesma partição e na ordem de chegada ao broker. A garantia de ordem do produtor é reforçada pelo relay: ele só reivindica a cabeça não publicada de cada pagamento, inclusive durante retentativas concorrentes.
@@ -61,7 +64,7 @@ Eventos de resultado só são gravados para transições efetivas, na mesma tran
 
 | `event_type` | Transição | Gatilho | `reason` observado | Situação |
 | --- | --- | --- | --- | --- |
-| `payment.authorization_requested` | criação em `PENDING` | Comando para o worker de autorização | a definir na etapa 2 | Planejado para a etapa 2; ainda não é produzido |
+| `payment.authorization_requested` | criação em `PENDING` | Comando para o worker de autorização | — | Implementado |
 | `payment.authorized` | `PENDING → AUTHORIZED` | Autorização aprovada na criação ou conciliação | `psp_authorized`, `reconciled_authorized` | Implementado |
 | `payment.declined` | `PENDING → DECLINED` | PSP recusa a autorização na criação ou conciliação | `psp_declined`, `reconciled_declined` | Implementado |
 | `payment.failed` | `PENDING → FAILED` | Falha técnica definitiva na criação (PSP indisponível ou requisição recusada) | `psp_unavailable`, `psp_rejected` | Implementado |

@@ -38,9 +38,13 @@ import com.paysim.payments.application.OutboxRelay;
 import com.paysim.payments.domain.OutboxEvent;
 import com.paysim.payments.domain.OutboxEventRepository;
 import com.paysim.payments.infrastructure.kafka.PaymentKafkaTopicsConfiguration;
+import com.paysim.support.TestHttpClient;
 
 import tools.jackson.databind.ObjectMapper;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
@@ -74,6 +78,7 @@ class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
             org.springframework.test.context.DynamicPropertyRegistry registry) {
         registry.add("spring.kafka.bootstrap-servers", () -> "localhost:" + REDPANDA_PORT);
         registry.add("spring.kafka.admin.auto-create", () -> "true");
+        registry.add("paysim.kafka.authorization-listener.enabled", () -> "true");
     }
 
     @BeforeEach
@@ -111,6 +116,32 @@ class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
         // o ACK (append no broker) aconteceu antes de published_at.
         assertThat(Instant.ofEpochMilli(record.timestamp()))
                 .isBeforeOrEqualTo(marked.getPublishedAt().plusMillis(50));
+    }
+
+    @Test
+    void relaysAuthorizationRequestAndListenerAuthorizesPayment() {
+        CreatedMerchant merchant = createMerchant("Autorização via Kafka");
+        TestHttpClient.Response created = api.post("/v1/payments",
+                paymentBody(1_000, "tok_kafka_authorization"),
+                idempotentHeaders(merchant.apiKey(), "kafka-authorization-relay"));
+
+        assertThat(created.status()).as(created.body()).isEqualTo(202);
+        UUID paymentId = UUID.fromString(created.json().get("id").asText());
+        assertThat(created.json().get("status").asText()).isEqualTo("PENDING");
+        assertThat(created.header("Location")).isNotBlank();
+
+        assertThat(relay.publishBatch()).isEqualTo(1);
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
+                assertThat(jdbcTemplate.queryForObject(
+                        "select status from payment where id = ?", String.class, paymentId))
+                        .isEqualTo("AUTHORIZED"));
+
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from outbox_event where aggregate_id = ? "
+                        + "and event_type = 'payment.authorization_requested' and published_at is not null",
+                Integer.class, paymentId)).isEqualTo(1);
+        PSP.verify(1, postRequestedFor(urlEqualTo("/psp/v1/authorizations"))
+                .withHeader("Idempotency-Key", equalTo("auth-" + paymentId)));
     }
 
     @Test

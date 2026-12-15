@@ -23,6 +23,8 @@ import com.paysim.payments.domain.PaymentStatus;
 @Component
 public class PaymentEventRecorder {
 
+    public static final String AUTHORIZATION_REQUESTED = "payment.authorization_requested";
+
     static final int ENVELOPE_VERSION = 1;
 
     private static final String AGGREGATE_TYPE = "payment";
@@ -41,8 +43,6 @@ public class PaymentEventRecorder {
             case FAILED -> "payment.failed";
             case CAPTURED -> "payment.captured";
             case CANCELED -> "payment.canceled";
-            // PENDING é o estado inicial (evento chega na 2.2); SETTLED e
-            // REFUNDED pertencem a fases futuras, ainda sem transição.
             case PENDING, SETTLED, REFUNDED -> throw new IllegalStateException(
                     to + " has no result event in phase 3A");
         };
@@ -58,18 +58,33 @@ public class PaymentEventRecorder {
         data.put("decline_code", payment.getDeclineCode());
         data.put("reason", reason);
 
+        record(payment.getId(), eventType, data, occurredAt);
+    }
+
+    /** Registra a solicitação de autorização, sem incluir credencial ou token PSP. */
+    public void recordAuthorizationRequested(Payment payment, Instant occurredAt) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("payment_id", payment.getId().toString());
+        data.put("merchant_id", payment.getMerchantId().toString());
+        data.put("amount_cents", payment.getAmountCents());
+        data.put("currency", payment.getCurrency().name());
+        data.put("status", PaymentStatus.PENDING.name());
+        record(payment.getId(), AUTHORIZATION_REQUESTED, data, occurredAt);
+    }
+
+    private void record(UUID paymentId, String eventType, Map<String, Object> data, Instant occurredAt) {
         UUID eventId = UUID.randomUUID();
         Map<String, Object> envelope = new LinkedHashMap<>();
         envelope.put("event_id", eventId.toString());
         envelope.put("event_type", eventType);
         envelope.put("aggregate_type", AGGREGATE_TYPE);
-        envelope.put("aggregate_id", payment.getId().toString());
+        envelope.put("aggregate_id", paymentId.toString());
         envelope.put("occurred_at", occurredAt.toString());
         envelope.put("schema_version", ENVELOPE_VERSION);
         envelope.put("data", data);
 
         outboxRepository.save(OutboxEvent.pending(
-                eventId, AGGREGATE_TYPE, payment.getId(), eventType,
+                eventId, AGGREGATE_TYPE, paymentId, eventType,
                 ENVELOPE_VERSION, envelope, occurredAt));
     }
 }

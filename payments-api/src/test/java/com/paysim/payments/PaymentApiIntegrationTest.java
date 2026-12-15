@@ -22,14 +22,14 @@ class PaymentApiIntegrationTest extends AbstractIntegrationTest {
                 paymentBody(12_990, "tok_abc123"),
                 idempotentHeaders(merchant.apiKey(), "create-1"));
 
-        assertThat(created.status()).as(created.body()).isEqualTo(201);
-        assertThat(created.json().get("status").asText()).isEqualTo("AUTHORIZED");
+        assertThat(created.status()).as(created.body()).isEqualTo(202);
+        assertThat(created.json().get("status").asText()).isEqualTo("PENDING");
         assertThat(created.json().get("amount_cents").asLong()).isEqualTo(12_990);
         assertThat(created.json().get("currency").asText()).isEqualTo("BRL");
         assertThat(created.json().get("method").asText()).isEqualTo("CARD");
         assertThat(created.json().get("payment_token").asText()).isEqualTo("tok_abc123");
         assertThat(created.json().get("merchant_id").asText()).isEqualTo(merchant.id().toString());
-        assertThat(created.json().get("psp_reference").asText()).isEqualTo(DEFAULT_PSP_REFERENCE);
+        assertThat(created.json().get("psp_reference").isNull()).isTrue();
         assertThat(created.header("Location")).endsWith(created.json().get("id").asText());
 
         String paymentId = created.json().get("id").asText();
@@ -43,7 +43,7 @@ class PaymentApiIntegrationTest extends AbstractIntegrationTest {
                 "select count(*) from payment_status_history where payment_id = ?",
                 Integer.class,
                 UUID.fromString(paymentId));
-        assertThat(history).isEqualTo(2);
+        assertThat(history).isEqualTo(1);
 
         Map<String, Object> first = jdbcTemplate.queryForMap(
                 "select from_status, to_status, reason from payment_status_history "
@@ -100,7 +100,7 @@ class PaymentApiIntegrationTest extends AbstractIntegrationTest {
         assertThat(page1.json().get("has_next").asBoolean()).isFalse();
 
         TestHttpClient.Response filtered = api.get(
-                "/v1/payments?status=AUTHORIZED", merchantHeaders(merchant.apiKey()));
+                "/v1/payments?status=PENDING", merchantHeaders(merchant.apiKey()));
         assertThat(filtered.json().get("total_elements").asLong()).isEqualTo(3);
 
         TestHttpClient.Response declinedFilter = api.get(
@@ -208,7 +208,7 @@ class PaymentApiIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(amount, "tok_" + key.replace('-', '_')),
                 idempotentHeaders(merchant.apiKey(), key));
-        assertThat(response.status()).as(response.body()).isEqualTo(201);
+        assertThat(response.status()).as(response.body()).isEqualTo(202);
         return response.json().get("id").asText();
     }
 

@@ -62,19 +62,22 @@ public class PaymentController {
 
     @PostMapping
     @Operation(
-            summary = "Cria um pagamento e tenta autorizá-lo no PSP",
+            summary = "Aceita um pagamento para autorização assíncrona",
             description = """
                     Exige o header Idempotency-Key. Mesma chave + mesmo corpo devolve a
                     resposta original com Idempotent-Replayed: true; mesma chave + corpo
-                    diferente devolve 422 idempotency_conflict. O pagamento nasce
-                    PENDING e é autorizado de forma síncrona: aprovação vira AUTHORIZED,
-                    recusa vira DECLINED e falha definitiva vira FAILED, sempre com 201 e
-                    o estado no corpo. Resultado desconhecido mantém PENDING para
-                    conciliação.
+                    diferente devolve 422 idempotency_conflict. Um novo pagamento
+                    responde 202 com o estado PENDING e o header Location para consulta.
+                    A autorização no PSP é processada de forma assíncrona.
                     """)
     @Parameter(name = "Idempotency-Key", in = ParameterIn.HEADER, required = true,
             description = "Chave de idempotência, 1-255 caracteres [A-Za-z0-9._:-].")
-    @ApiResponse(responseCode = "201", description = "Pagamento criado ou replay idempotente",
+    @ApiResponse(responseCode = "202", description = "Pagamento aceito ou replay idempotente",
+            headers = @io.swagger.v3.oas.annotations.headers.Header(name = "Location",
+                    description = "Caminho para consultar o pagamento"),
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(implementation = PaymentResponse.class)))
+    @ApiResponse(responseCode = "201", description = "Replay de pagamento criado antes da autorização assíncrona",
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                     schema = @Schema(implementation = PaymentResponse.class)))
     @ApiResponse(responseCode = "400", description = "Requisição inválida")
@@ -208,7 +211,9 @@ public class PaymentController {
 
         if (result.replayed()) {
             builder.header("Idempotent-Replayed", "true");
-        } else if (includeLocation && result.paymentId() != null) {
+        }
+        if (includeLocation && result.paymentId() != null
+                && (!result.replayed() || result.status() == 202)) {
             builder.location(URI.create("/v1/payments/" + result.paymentId()));
         }
 

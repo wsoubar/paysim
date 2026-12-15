@@ -29,7 +29,7 @@ class PaymentConcurrencyIntegrationTest extends AbstractIntegrationTest {
 
         assertThat(responses).hasSize(CONCURRENT_REQUESTS);
         assertThat(responses).allSatisfy(response ->
-                assertThat(response.status()).as(response.body()).isEqualTo(201));
+                assertThat(response.status()).as(response.body()).isEqualTo(202));
 
         long created = responses.stream()
                 .filter(response -> !"true".equals(response.header("Idempotent-Replayed")))
@@ -39,7 +39,7 @@ class PaymentConcurrencyIntegrationTest extends AbstractIntegrationTest {
         String paymentId = responses.get(0).json().get("id").asText();
         assertThat(responses).allSatisfy(response -> {
             assertThat(response.json().get("id").asText()).isEqualTo(paymentId);
-            assertThat(response.json().get("status").asText()).isEqualTo("AUTHORIZED");
+            assertThat(response.json().get("status").asText()).isEqualTo("PENDING");
         });
 
         Integer payments = jdbcTemplate.queryForObject(
@@ -60,7 +60,7 @@ class PaymentConcurrencyIntegrationTest extends AbstractIntegrationTest {
                 "select count(*) from payment_status_history where payment_id = ?",
                 Integer.class,
                 java.util.UUID.fromString(paymentId));
-        assertThat(historyRows).isEqualTo(2);
+        assertThat(historyRows).isEqualTo(1);
     }
 
     @Test
@@ -93,7 +93,7 @@ class PaymentConcurrencyIntegrationTest extends AbstractIntegrationTest {
 
             List<TestHttpClient.Response> responses = List.of(first.get(), second.get());
             assertThat(responses).extracting(TestHttpClient.Response::status)
-                    .containsExactlyInAnyOrder(201, 422);
+                    .containsExactlyInAnyOrder(202, 422);
 
             Integer payments = jdbcTemplate.queryForObject(
                     "select count(*) from payment where merchant_id = ?",

@@ -41,10 +41,10 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
         TestHttpClient.Response second = api.post(
                 "/v1/payments", body, idempotentHeaders(merchant.apiKey(), key));
 
-        assertThat(first.status()).as(first.body()).isEqualTo(201);
+        assertThat(first.status()).as(first.body()).isEqualTo(202);
         assertThat(first.header("Idempotent-Replayed")).isNull();
 
-        assertThat(second.status()).as(second.body()).isEqualTo(201);
+        assertThat(second.status()).as(second.body()).isEqualTo(202);
         assertThat(second.header("Idempotent-Replayed")).isEqualTo("true");
         assertThat(second.body()).isEqualTo(first.body());
         assertThat(second.json().get("id").asText())
@@ -52,7 +52,32 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
 
         assertThat(paymentCount(merchant.id())).isEqualTo(1);
         assertThat(idempotencyCount(merchant.id(), key)).isEqualTo(1);
-        assertThat(historyCount(first.json().get("id").asText())).isEqualTo(2);
+        assertThat(historyCount(first.json().get("id").asText())).isEqualTo(1);
+    }
+
+    @Test
+    void replaysPreviouslyStoredSynchronousResponse() {
+        CreatedMerchant merchant = createMerchant("Loja Replay Legado");
+        String key = "legacy-replay";
+        String body = paymentBody(1_000, "tok_legacy_replay");
+        TestHttpClient.Response accepted = api.post(
+                "/v1/payments", body, idempotentHeaders(merchant.apiKey(), key));
+        authorizePayment(accepted);
+        String paymentPath = accepted.header("Location");
+        String legacyBody = api.get(paymentPath, merchantHeaders(merchant.apiKey())).body();
+        jdbcTemplate.update(
+                "update payment_idempotency_key set response_status = 201, response_body = ? "
+                        + "where merchant_id = ? and idempotency_key = ?",
+                legacyBody, merchant.id(), key);
+
+        TestHttpClient.Response replay = api.post(
+                "/v1/payments", body, idempotentHeaders(merchant.apiKey(), key));
+
+        assertThat(replay.status()).isEqualTo(201);
+        assertThat(replay.body()).isEqualTo(legacyBody);
+        assertThat(replay.header("Idempotent-Replayed")).isEqualTo("true");
+        assertThat(replay.header("Location")).isNull();
+        assertThat(paymentCount(merchant.id())).isEqualTo(1);
     }
 
     @Test
@@ -63,7 +88,7 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
 
         TestHttpClient.Response first = api.post(
                 "/v1/payments", body, idempotentHeaders(merchant.apiKey(), key));
-        assertThat(first.status()).as(first.body()).isEqualTo(201);
+        assertThat(first.status()).as(first.body()).isEqualTo(202);
 
         String createdAt = first.json().get("created_at").asText();
         assertThat(java.time.Instant.parse(createdAt).getNano() % 1_000).isZero();
@@ -95,7 +120,7 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
                 paymentBody(200, "tok_second"),
                 idempotentHeaders(merchant.apiKey(), key));
 
-        assertThat(first.status()).isEqualTo(201);
+        assertThat(first.status()).isEqualTo(202);
         assertThat(conflict.status()).isEqualTo(422);
         assertThat(conflict.json().get("code").asText()).isEqualTo("idempotency_conflict");
 
@@ -105,7 +130,7 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(100, "tok_first"),
                 idempotentHeaders(merchant.apiKey(), key));
-        assertThat(replay.status()).isEqualTo(201);
+        assertThat(replay.status()).isEqualTo(202);
         assertThat(replay.header("Idempotent-Replayed")).isEqualTo("true");
         assertThat(replay.json().get("id").asText())
                 .isEqualTo(first.json().get("id").asText());
@@ -123,8 +148,8 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
         TestHttpClient.Response secondResponse = api.post(
                 "/v1/payments", body, idempotentHeaders(second.apiKey(), key));
 
-        assertThat(firstResponse.status()).isEqualTo(201);
-        assertThat(secondResponse.status()).isEqualTo(201);
+        assertThat(firstResponse.status()).isEqualTo(202);
+        assertThat(secondResponse.status()).isEqualTo(202);
         assertThat(secondResponse.header("Idempotent-Replayed")).isNull();
         assertThat(secondResponse.json().get("id").asText())
                 .isNotEqualTo(firstResponse.json().get("id").asText());
@@ -142,7 +167,7 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(100, "tok_old"),
                 idempotentHeaders(merchant.apiKey(), key));
-        assertThat(first.status()).isEqualTo(201);
+        assertThat(first.status()).isEqualTo(202);
 
         expire(merchant.id(), key);
 
@@ -151,7 +176,7 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
                 paymentBody(900, "tok_new"),
                 idempotentHeaders(merchant.apiKey(), key));
 
-        assertThat(reused.status()).as(reused.body()).isEqualTo(201);
+        assertThat(reused.status()).as(reused.body()).isEqualTo(202);
         assertThat(reused.header("Idempotent-Replayed")).isNull();
         assertThat(reused.json().get("id").asText())
                 .isNotEqualTo(first.json().get("id").asText());
@@ -206,7 +231,7 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
                 paymentBody(700, "tok_retry"),
                 idempotentHeaders(merchant.apiKey(), key));
 
-        assertThat(retry.status()).as(retry.body()).isEqualTo(201);
+        assertThat(retry.status()).as(retry.body()).isEqualTo(202);
         assertThat(retry.header("Idempotent-Replayed")).isNull();
         assertThat(paymentCount(merchant.id())).isEqualTo(1);
         assertThat(idempotencyCount(merchant.id(), key)).isEqualTo(1);
@@ -221,7 +246,7 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
                 "/v1/payments",
                 paymentBody(100, "tok_old_race"),
                 idempotentHeaders(merchant.apiKey(), key));
-        assertThat(old.status()).isEqualTo(201);
+        assertThat(old.status()).isEqualTo(202);
         expire(merchant.id(), key);
 
         String newBody = paymentBody(1_234, "tok_new_race");
@@ -230,7 +255,7 @@ class PaymentIdempotencyIntegrationTest extends AbstractIntegrationTest {
                         "/v1/payments", newBody, idempotentHeaders(merchant.apiKey(), key)));
 
         assertThat(responses).allSatisfy(response ->
-                assertThat(response.status()).as(response.body()).isEqualTo(201));
+                assertThat(response.status()).as(response.body()).isEqualTo(202));
         assertThat(responses.stream()
                 .filter(response -> !"true".equals(response.header("Idempotent-Replayed")))
                 .count()).isEqualTo(1);
