@@ -309,12 +309,13 @@ public class PaymentApplicationService {
                     PaymentResponse.from(initial), false, null, "already_resolved");
         }
 
+        long initialVersion = initial.getVersion();
         PspLookupResult lookup = pspGateway.findByReference(paymentId);
 
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 return transactionTemplate.execute(status ->
-                        applyLookup(paymentId, lookup));
+                        applyLookup(paymentId, initialVersion, lookup));
             } catch (OptimisticLockingFailureException ex) {
                 if (attempt == 1) {
                     throw ApiException.conflict(
@@ -682,10 +683,22 @@ public class PaymentApplicationService {
 
     // --- conciliação -----------------------------------------------------
 
-    private ReconcileResponse applyLookup(UUID paymentId, PspLookupResult lookup) {
+    private ReconcileResponse applyLookup(
+            UUID paymentId, long expectedVersion, PspLookupResult lookup) {
         Payment payment = paymentRepository
                 .findById(paymentId)
                 .orElseThrow(() -> paymentNotFound(paymentId));
+
+        if (payment.getVersion() != expectedVersion) {
+            return new ReconcileResponse(
+                    PaymentResponse.from(payment), false, null, "payment_changed_during_lookup");
+        }
+        if (payment.getStatus() != PaymentStatus.PENDING
+                && payment.getStatus() != PaymentStatus.AUTHORIZED) {
+            return new ReconcileResponse(
+                    PaymentResponse.from(payment), false, null, "already_resolved");
+        }
+
         saveAttempts(paymentId, "LOOKUP", lookup.attempts());
 
         if (lookup.authorization().isEmpty()) {
@@ -717,18 +730,22 @@ public class PaymentApplicationService {
 
         return switch (snapshot.status()) {
             case AUTHORIZED -> {
-                payment.assignPspReference(snapshot.pspReference());
                 if (status == PaymentStatus.PENDING) {
+                    payment.assignPspReference(snapshot.pspReference());
                     payment.clearPspError();
                     transition(payment, PaymentStatus.AUTHORIZED,
                             "reconciled_authorized", now);
                     yield true;
                 }
+                if (status == PaymentStatus.AUTHORIZED && payment.getPspReference() == null) {
+                    // Repara pagamentos AUTHORIZED legados sem criar transição/evento duplicado.
+                    payment.assignPspReference(snapshot.pspReference());
+                }
                 yield false;
             }
             case DECLINED -> {
-                payment.assignPspReference(snapshot.pspReference());
                 if (status == PaymentStatus.PENDING) {
+                    payment.assignPspReference(snapshot.pspReference());
                     payment.assignDeclineCode(snapshot.declineCode());
                     payment.clearPspError();
                     transition(payment, PaymentStatus.DECLINED,
@@ -738,8 +755,8 @@ public class PaymentApplicationService {
                 yield false;
             }
             case CAPTURED -> {
-                payment.assignPspReference(snapshot.pspReference());
                 if (status == PaymentStatus.PENDING) {
+                    payment.assignPspReference(snapshot.pspReference());
                     payment.clearPspError();
                     transition(payment, PaymentStatus.AUTHORIZED,
                             "reconciled_authorized", now);
@@ -748,6 +765,7 @@ public class PaymentApplicationService {
                     yield true;
                 }
                 if (status == PaymentStatus.AUTHORIZED) {
+                    payment.assignPspReference(snapshot.pspReference());
                     payment.clearPspError();
                     transition(payment, PaymentStatus.CAPTURED,
                             "reconciled_captured", now);
@@ -756,8 +774,8 @@ public class PaymentApplicationService {
                 yield false;
             }
             case CANCELED -> {
-                payment.assignPspReference(snapshot.pspReference());
                 if (status == PaymentStatus.PENDING || status == PaymentStatus.AUTHORIZED) {
+                    payment.assignPspReference(snapshot.pspReference());
                     payment.clearPspError();
                     transition(payment, PaymentStatus.CANCELED,
                             "reconciled_canceled", now);

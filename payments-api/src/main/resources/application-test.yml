@@ -12,6 +12,9 @@ paysim:
   kafka:
     authorization-listener:
       enabled: false
+  payments:
+    reconciliation:
+      enabled: false
   security:
     admin-api-key: test-admin-key
   idempotency:

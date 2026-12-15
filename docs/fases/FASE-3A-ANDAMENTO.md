@@ -1,8 +1,8 @@
 # Andamento da Fase 3A
 
-- Estado atual — **etapa 2 concluída, etapa 3 em andamento**.
-- Base da 3.2 — commit `b3c7d37` em `main`, fechamento da 3.1.
-- Próxima subtarefa — **3.3**, varredura para conciliação automática.
+- Estado atual — **etapas 1 a 3 concluídas**.
+- Base da 3.3 — commit `71d58dc` em `main`, fechamento da 3.2.
+- Próxima subtarefa — **4.1**, teste de recuperação após queda do broker.
 - Validações da retomada — 1.4 validada: `docs/EVENTS.md` publicado a partir
   do código e conferido contra envelopes reais; `make e2e` reexecutado com
   Redpanda e relay no Compose, **9/9 cenários, E2E OK**; os cinco tipos de
@@ -16,13 +16,35 @@
 | 0. Conferir a base | Concluída | 0.1 `make test` verde (146+18); 0.2 `make e2e` 9/9; 0.3 mapeada (ver checkpoint). |
 | 1. Outbox e broker | Concluída | 1.1: `V7__outbox_event` e eventos na tx das transições, com commit/rollback verdes. 1.2: Redpanda v26.3.2 no `core`, Spring Kafka, tópicos (3 partições, RF1, chave `payment_id`), ADR-0011. 1.3: relay em lotes (cabeça por pagamento + lease V8), `acks=all`/idempotente, `published_at` só após ACK, com testes de recuperação e concorrência. 1.4: `docs/EVENTS.md` com envelope/tópicos/chave/versionamento/gatilhos/garantias, conferido no JSON real; `make e2e` 9/9 e eventos publicados (ver checkpoint). |
 | 2. Autorização assíncrona | Concluída | 2.1 e 2.2 validadas com PostgreSQL e Redpanda. 2.3 atualizou OpenAPI, documentação e E2E. |
-| 3. Duplicatas, falhas e conciliação | Em andamento | 3.1 e 3.2 concluídas. 3.3 pendente. |
+| 3. Duplicatas, falhas e conciliação | Concluída | 3.1, 3.2 e 3.3 validadas com PostgreSQL e Redpanda. |
 | 4. Recuperação integrada e revisão | Pendente | |
 
 ## Último checkpoint
 
 Preencha ou atualize antes de editar e depois de cada avanço verificável.
 Registre o último comando concluído e o próximo comando independente.
+
+- Subtarefa e estado — **3.3 concluída**. A varredura percorre pagamentos
+  `PENDING` antigos em lotes e reaproveita a conciliação administrativa.
+  O índice V10 atende à seleção por status, data e ID. A consulta ao PSP
+  roda fora de transação; uma consulta que encontre versão alterada retorna
+  o estado local atual sem aplicar o resultado atrasado.
+- Compatibilidade — a conciliação manual continua atendendo pagamentos
+  `AUTHORIZED`. Se um pagamento legado estiver sem referência e o PSP
+  confirmar a autorização, a API preenche a referência sem emitir outra
+  transição. Uma captura indeterminada cujo snapshot segue `AUTHORIZED`
+  mantém o estado e não emite evento de captura.
+- Validação — `make test` passou com **170 testes da API e 18 do
+  simulador**, sem falhas, erros ou testes pulados. A suíte de conciliação
+  cobre retomada de pendentes, lotes sem bloqueio por pagamento sem
+  registro no PSP, snapshots `CAPTURED` e `CANCELED`, corrida entre
+  varredura, worker e chamada administrativa, captura incerta e reparo de
+  referência legada. `make e2e` passou nos **10 cenários**.
+- Próxima ação — aguardar a 4.1. A corrida de cancelamento local com uma
+  autorização ainda em voo no PSP continua sendo um cenário distinto da
+  concorrência da conciliação coberta nesta etapa.
+
+## Evidência da subtarefa 3.2
 
 - Subtarefa e estado — **3.2 concluída**. O consumidor envia envelopes
   inválidos imediatamente para `payments.authorization-requests.DLT`.

@@ -217,6 +217,11 @@ observado e `reconciled` indicando se houve mudança local; se o PSP ainda não
 consegue determinar o resultado, o pagamento permanece no estado atual e
 `reconciled` é `false`.
 
+Se o pagamento mudar enquanto a consulta ao PSP estiver em curso, a API
+devolve o estado local atual, `reconciled: false` e
+`reason: "payment_changed_during_lookup"`. Uma consulta posterior pode
+verificar o novo estado.
+
 ### GET /v1/payments
 
 Lista pagamentos do comerciante autenticado, mais recentes primeiro.

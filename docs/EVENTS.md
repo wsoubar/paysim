@@ -123,6 +123,21 @@ As propriedades de backoff são `paysim.kafka.authorization.retry.max-retries`,
 `paysim.kafka.authorization.dlt-send-timeout` configura o tempo de espera
 pela confirmação da DLT, sujeito ao prazo de entrega do produtor Kafka.
 
+## Conciliação automática
+
+A varredura roda a cada 30 segundos após o fim da rodada anterior. Ela
+seleciona pagamentos `PENDING` criados há mais de cinco minutos e consulta
+o PSP por ID do pagamento, sem chamar a autorização. A seleção percorre
+lotes de 100 em ordem de criação e ID. Um pagamento sem retorno conclusivo
+continua elegível na próxima rodada. O endpoint administrativo permanece
+disponível para consultas manuais.
+
+As propriedades ficam sob `paysim.payments.reconciliation`: `enabled`,
+`minimum-age`, `batch-size` e `poll-delay-ms`. A consulta ao PSP acontece
+fora da transação de banco. A versão do pagamento é revalidada antes de
+aplicar o resultado, de modo que uma resposta antiga não sobrescreva o
+estado gravado por outra instância, pelo worker ou pela conciliação manual.
+
 A primeira publicação de cada evento segue a ordem do outbox por pagamento. A cabeça pendente bloqueia eventos posteriores do mesmo pagamento durante falhas e retentativas. A chave `payment_id` direciona essas mensagens para a mesma partição. Uma duplicata pode chegar depois de um evento mais recente. Mensagens de pagamentos diferentes podem se intercalar.
 
 ## Referências

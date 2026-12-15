@@ -1,6 +1,11 @@
 spring:
   application:
     name: payments-api
+  task:
+    scheduling:
+      pool:
+        # A consulta ao PSP na varredura pode ocupar uma thread por vez.
+        size: 2
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/pag}
     username: ${SPRING_DATASOURCE_USERNAME:pag}
