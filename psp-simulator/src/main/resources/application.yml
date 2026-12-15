@@ -22,3 +22,6 @@ psp:
   # Maior que o read timeout padrão do payments-api (2s).
   timeout-delay-ms: ${PSP_TIMEOUT_DELAY_MS:3000}
   intermittent-failures: ${PSP_INTERMITTENT_FAILURES:2}
+  webhook-url: ${PSP_WEBHOOK_URL:}
+  webhook-secret: ${PSP_WEBHOOK_SECRET:}
+  webhook-delay-seconds: ${PSP_WEBHOOK_DELAY_SECONDS:2}

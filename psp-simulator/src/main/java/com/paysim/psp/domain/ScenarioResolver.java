@@ -42,7 +42,8 @@ public final class ScenarioResolver {
             case "tok_timeout_lost" -> Scenario.TIMEOUT_LOST;
             case "tok_error_500" -> Scenario.ERROR_500_ALWAYS;
             case "tok_approved" -> Scenario.APPROVED;
-            case "tok_delayed_webhook", "tok_duplicate_webhook" -> Scenario.RESERVED_FOR_PHASE_3;
+            case "tok_delayed_webhook" -> Scenario.DELAYED_WEBHOOK;
+            case "tok_duplicate_webhook" -> Scenario.DUPLICATE_WEBHOOK;
             default -> null;
         };
     }

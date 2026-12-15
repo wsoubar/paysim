@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 
 import com.github.dockerjava.api.DockerClient;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
@@ -40,6 +41,9 @@ import com.paysim.AbstractIntegrationTest;
 import com.paysim.payments.application.OutboxRelay;
 import com.paysim.payments.domain.OutboxEvent;
 import com.paysim.payments.domain.OutboxEventRepository;
+import com.paysim.webhooks.WebhookEndpoint;
+import com.paysim.webhooks.WebhookEndpointRepository;
+import com.paysim.webhooks.WebhookSecretCipher;
 import com.paysim.payments.infrastructure.kafka.PaymentKafkaTopicsConfiguration;
 import com.paysim.support.TestHttpClient;
 
@@ -61,6 +65,8 @@ import static org.assertj.core.api.Assertions.fail;
 class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
 
     private static final int REDPANDA_PORT = freePort();
+    private static final String WEBHOOK_KEY = java.util.Base64.getEncoder()
+            .encodeToString(new byte[32]);
 
     private static final FixedRedpanda REDPANDA = new FixedRedpanda(REDPANDA_PORT);
 
@@ -80,12 +86,20 @@ class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
     @Autowired
     private KafkaTemplate<String, String> kafkaTemplate;
 
+    @Autowired
+    private WebhookEndpointRepository webhookEndpoints;
+
+    @Autowired
+    private WebhookSecretCipher webhookCipher;
+
     @org.springframework.test.context.DynamicPropertySource
     static void kafkaProperties(
             org.springframework.test.context.DynamicPropertyRegistry registry) {
         registry.add("spring.kafka.bootstrap-servers", () -> "localhost:" + REDPANDA_PORT);
         registry.add("spring.kafka.admin.auto-create", () -> "true");
         registry.add("paysim.kafka.authorization-listener.enabled", () -> "true");
+        registry.add("paysim.webhooks.kafka.enabled", () -> "true");
+        registry.add("WEBHOOK_ENCRYPTION_KEY", () -> WEBHOOK_KEY);
     }
 
     @BeforeEach
@@ -123,6 +137,46 @@ class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
         // o ACK (append no broker) aconteceu antes de published_at.
         assertThat(Instant.ofEpochMilli(record.timestamp()))
                 .isBeforeOrEqualTo(marked.getPublishedAt().plusMillis(50));
+    }
+
+    @Test
+    void publishedPaymentEventCreatesDeliveryOnlyForItsMerchantAndIsCommitted() throws Exception {
+        var merchant = createMerchant("Webhook Kafka integration");
+        String secret = "whsec_test-secret";
+        var encrypted = webhookCipher.encrypt(secret);
+        UUID endpointId = UUID.randomUUID();
+        webhookEndpoints.save(new WebhookEndpoint(
+                endpointId, merchant.id(), "https://merchant.example.test/events",
+                Set.of("payment.authorized"), encrypted.ciphertext(), encrypted.nonce(), Instant.now()));
+
+        UUID paymentId = UUID.randomUUID();
+        OutboxEvent event = seed(paymentId, "payment.authorized", merchant.id());
+        relay.publishBatch();
+        assertThat(reload(event.getId()).getPublishedAt()).isNotNull();
+
+        List<ConsumerRecord<String, String>> received = consumeUntil(Set.of(event.getEventId().toString()));
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(jdbcTemplate.queryForObject(
+                        "select count(*) from webhook_delivery where endpoint_id=? and event_id=?",
+                        Integer.class, endpointId, event.getEventId())).isEqualTo(1));
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from webhook_delivery where event_id=? and endpoint_id<>?",
+                Integer.class, event.getEventId(), endpointId)).isZero();
+        ConsumerRecord<String, String> consumed = received.stream()
+                .filter(record -> eventIdOf(record).equals(event.getEventId().toString()))
+                .findFirst()
+                .orElseThrow();
+        Properties adminProperties = new Properties();
+        adminProperties.put("bootstrap.servers", "localhost:" + REDPANDA_PORT);
+        try (AdminClient admin = AdminClient.create(adminProperties)) {
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                var offsets = admin.listConsumerGroupOffsets("webhook-delivery")
+                        .partitionsToOffsetAndMetadata().get(2, TimeUnit.SECONDS);
+                TopicPartition partition = new TopicPartition(consumed.topic(), consumed.partition());
+                assertThat(offsets).containsKey(partition);
+                assertThat(offsets.get(partition).offset()).isGreaterThan(consumed.offset());
+            });
+        }
     }
 
     @Test
@@ -348,10 +402,15 @@ class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
     // --- helpers ---------------------------------------------------------
 
     private OutboxEvent seed(UUID paymentId, String eventType) {
+        return seed(paymentId, eventType, UUID.randomUUID());
+    }
+
+    private OutboxEvent seed(UUID paymentId, String eventType, UUID merchantId) {
         UUID eventId = UUID.randomUUID();
         Instant now = Instant.now();
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("payment_id", paymentId.toString());
+        data.put("merchant_id", merchantId.toString());
         data.put("status", eventType.substring("payment.".length()).toUpperCase());
         Map<String, Object> envelope = new LinkedHashMap<>();
         envelope.put("event_id", eventId.toString());
@@ -483,10 +542,14 @@ class OutboxRelayIntegrationTest extends AbstractIntegrationTest {
             withCommand(
                     "redpanda", "start",
                     "--mode=dev-container",
+                    "--smp=1",
+                    "--memory=512M",
+                    "--reserve-memory=0M",
                     "--kafka-addr=PLAINTEXT://0.0.0.0:9092",
                     "--advertise-kafka-addr=PLAINTEXT://localhost:" + hostPort);
             withEnv("REDPANDA_PROTECTED_MODE", "false");
-            waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofMinutes(2)));
+            waitingFor(Wait.forLogMessage(".*Started Kafka API server.*", 1)
+                    .withStartupTimeout(Duration.ofMinutes(2)));
         }
     }
 }

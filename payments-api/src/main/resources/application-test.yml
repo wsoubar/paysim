@@ -7,6 +7,9 @@ spring:
     admin:
       # Testes não sobem broker: os tópicos são validados no stack Compose.
       auto-create: false
+  webhooks:
+    kafka:
+      enabled: false
 
 paysim:
   kafka:

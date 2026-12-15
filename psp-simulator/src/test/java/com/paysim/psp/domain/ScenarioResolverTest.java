@@ -27,6 +27,10 @@ class ScenarioResolverTest {
                 .isEqualTo(Scenario.TIMEOUT_LOST);
         assertThat(ScenarioResolver.resolve(1000, "tok_error_500"))
                 .isEqualTo(Scenario.ERROR_500_ALWAYS);
+        assertThat(ScenarioResolver.resolve(1000, "tok_delayed_webhook"))
+                .isEqualTo(Scenario.DELAYED_WEBHOOK);
+        assertThat(ScenarioResolver.resolve(1000, "tok_duplicate_webhook"))
+                .isEqualTo(Scenario.DUPLICATE_WEBHOOK);
     }
 
     @Test

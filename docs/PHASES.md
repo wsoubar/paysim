@@ -177,7 +177,7 @@ Eventos/outbox, webhooks, ledger, refunds, PIX/boleto, observabilidade completa.
   `make chaos` com Redpanda real, lote padrão de seis pagamentos convergindo
   para `AUTHORIZED`, nenhuma chamada ao PSP durante a pausa e uma autorização
   efetiva por pagamento.
-- **Fase 3B — webhooks de entrada e saída:** pausada com alterações locais.
+- **Fase 3B — webhooks de entrada e saída:** pausada com um checkpoint em commit local.
   O [checkpoint da 3B](fases/FASE-3B-ANDAMENTO.md) registra a implementação
   parcial e as validações pendentes para o aceite da Fase 3.
 

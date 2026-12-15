@@ -20,7 +20,7 @@ import com.paysim.shared.error.ProblemResponseWriter;
 import com.paysim.shared.security.BearerToken;
 
 /**
- * Autentica o comerciante nas rotas {@code /v1/payments/**}.
+ * Autentica o comerciante nas rotas de pagamentos e de endpoints de webhook.
  *
  * <p>Em caso de sucesso, publica o {@link MerchantPrincipal} como atributo da
  * requisição. Os controllers são obrigados a derivar o {@code merchant_id} do
@@ -31,6 +31,7 @@ import com.paysim.shared.security.BearerToken;
 public class MerchantAuthenticationFilter extends OncePerRequestFilter {
 
     public static final String PATH_PREFIX = "/v1/payments";
+    private static final String WEBHOOK_ENDPOINTS_PATH = "/v1/webhook-endpoints";
 
     private final MerchantService merchantService;
     private final ProblemResponseWriter problemWriter;
@@ -43,7 +44,10 @@ public class MerchantAuthenticationFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !request.getRequestURI().startsWith(PATH_PREFIX);
+        String path = request.getRequestURI();
+        return !path.startsWith(PATH_PREFIX)
+                && !path.equals(WEBHOOK_ENDPOINTS_PATH)
+                && !path.startsWith(WEBHOOK_ENDPOINTS_PATH + "/");
     }
 
     @Override

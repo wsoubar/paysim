@@ -3,6 +3,7 @@ package com.paysim.payments.application;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -66,6 +67,7 @@ public class PaymentApplicationService {
     static final String CAPTURE_OPERATION = "CAPTURE_PAYMENT";
     static final String CANCEL_OPERATION = "CANCEL_PAYMENT";
     private static final String AUTHORIZATION_CONSUMER = "payments-authorization";
+    private static final String PSP_WEBHOOK_CONSUMER = "payments-psp-webhook";
 
     private static final int MAX_IDEMPOTENCY_ATTEMPTS = 3;
     private static final long IDEMPOTENCY_POLL_MILLIS = 50;
@@ -79,6 +81,7 @@ public class PaymentApplicationService {
     private final PspGateway pspGateway;
     private final PaymentEventRecorder eventRecorder;
     private final ProcessedPaymentEventStore processedPaymentEventStore;
+    private final PspWebhookInboxStore pspWebhookInboxStore;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final TransactionTemplate transactionTemplate;
@@ -95,6 +98,7 @@ public class PaymentApplicationService {
             PspGateway pspGateway,
             PaymentEventRecorder eventRecorder,
             ProcessedPaymentEventStore processedPaymentEventStore,
+            PspWebhookInboxStore pspWebhookInboxStore,
             ObjectMapper objectMapper,
             Clock clock,
             PlatformTransactionManager transactionManager,
@@ -109,6 +113,7 @@ public class PaymentApplicationService {
         this.pspGateway = pspGateway;
         this.eventRecorder = eventRecorder;
         this.processedPaymentEventStore = processedPaymentEventStore;
+        this.pspWebhookInboxStore = pspWebhookInboxStore;
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
@@ -178,6 +183,44 @@ public class PaymentApplicationService {
             if (eventId != null && !processedPaymentEventStore.markProcessed(
                     AUTHORIZATION_CONSUMER, eventId)) {
                 status.setRollbackOnly();
+            }
+            return true;
+        });
+    }
+
+    /** Aplica callback autenticado do PSP e deduplica na mesma transação. */
+    public boolean applyPspWebhook(UUID eventId, UUID paymentId, String eventType,
+            Instant occurredAt, String pspReference, long amountCents, String currency,
+            String status, String declineCode, String payload) {
+        return transactionTemplate.execute(tx -> {
+            // A reserva de event_id ocorre dentro da mesma tx dos efeitos; a
+            // constraint primária serializa entregas concorrentes.
+            if (!pspWebhookInboxStore.insert(eventId, occurredAt, payload)) {
+                return false;
+            }
+            Payment payment = paymentRepository.findById(paymentId)
+                    .orElseThrow(() -> paymentNotFound(paymentId));
+            if (payment.getAmountCents() != amountCents
+                    || !payment.getCurrency().name().equals(currency)
+                    || payment.getPspReference() != null
+                            && !payment.getPspReference().equals(pspReference)) {
+                throw ApiException.badRequest("invalid_psp_webhook", "PSP webhook does not match payment.");
+            }
+            PspStatus pspStatus = switch (eventType) {
+                case "payment.authorized" -> PspStatus.AUTHORIZED;
+                case "payment.declined" -> PspStatus.DECLINED;
+                case "payment.captured" -> PspStatus.CAPTURED;
+                case "payment.canceled" -> PspStatus.CANCELED;
+                default -> throw ApiException.badRequest("invalid_psp_webhook", "Unsupported PSP event.");
+            };
+            if (!status.equals(pspStatus.name())) {
+                throw ApiException.badRequest("invalid_psp_webhook", "PSP event status does not match type.");
+            }
+            // applySnapshot só altera referência/estado nos estados compatíveis.
+            if (payment.getStatus() == PaymentStatus.PENDING
+                    || payment.getStatus() == PaymentStatus.AUTHORIZED) {
+                applySnapshot(payment, new PspAuthorizationSnapshot(pspReference, pspStatus, declineCode));
+                paymentRepository.save(payment);
             }
             return true;
         });

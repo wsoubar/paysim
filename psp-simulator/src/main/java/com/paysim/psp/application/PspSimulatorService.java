@@ -15,6 +15,12 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 import org.springframework.stereotype.Service;
 
@@ -162,6 +168,20 @@ public class PspSimulatorService {
         }
 
         delay(scenario);
+        if (scenario == Scenario.DELAYED_WEBHOOK || scenario == Scenario.DUPLICATE_WEBHOOK) {
+            java.util.concurrent.CompletableFuture.runAsync(() -> {
+                try {
+                    if (scenario == Scenario.DELAYED_WEBHOOK) {
+                        sleep(settings.webhookDelaySeconds() * 1000);
+                    }
+                    sendWebhook(created, request, scenario == Scenario.DUPLICATE_WEBHOOK);
+                } catch (RuntimeException ex) {
+                    // A falha de callback não muda o resultado da autorização já registrada.
+                    record("POST", "/v1/webhooks/psp", "WEBHOOK", null,
+                            request.reference(), created.pspReference(), 503, scenario);
+                }
+            });
+        }
         return created;
     }
 
@@ -413,6 +433,51 @@ public class PspSimulatorService {
 
     private void delayWithoutLock() {
         sleep(settings.latencyMs());
+    }
+
+    private void sendWebhook(AuthorizationResponse result, AuthorizationRequest request,
+            boolean duplicate) {
+        if (settings.webhookUrl().isBlank() || settings.webhookSecret().isBlank()) {
+            throw new IllegalStateException("PSP webhook not configured");
+        }
+        String eventId = UUID.randomUUID().toString();
+        String type = "DECLINED".equals(result.status())
+                ? "payment.declined" : "payment.authorized";
+        String occurredAt = now().toString();
+        String body = "{\"event_id\":\"" + eventId + "\",\"event_type\":\"" + type
+                + "\",\"occurred_at\":\"" + occurredAt + "\",\"schema_version\":1,\"data\":{"
+                + "\"payment_id\":\"" + request.reference() + "\",\"psp_reference\":\""
+                + result.pspReference() + "\",\"status\":\"" + result.status()
+                + "\",\"amount_cents\":" + result.amountCents() + ",\"currency\":\""
+                + result.currency() + "\"}}";
+        long timestamp = Instant.now().getEpochSecond();
+        String signature = sign(timestamp, body);
+        int attempts = duplicate ? 2 : 1;
+        try {
+            HttpClient client = HttpClient.newHttpClient();
+            for (int i = 0; i < attempts; i++) {
+                HttpRequest httpRequest = HttpRequest.newBuilder(URI.create(settings.webhookUrl()))
+                        .header("Content-Type", "application/json")
+                        .header("X-PSP-Timestamp", Long.toString(timestamp))
+                        .header("X-PSP-Signature", signature)
+                        .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+                client.send(httpRequest, HttpResponse.BodyHandlers.discarding());
+            }
+        } catch (Exception ex) {
+            throw new IllegalStateException("Could not deliver PSP webhook", ex);
+        }
+    }
+
+    private String sign(long timestamp, String body) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(settings.webhookSecret().getBytes(StandardCharsets.UTF_8),
+                    "HmacSHA256"));
+            return "v1=" + java.util.HexFormat.of().formatHex(mac.doFinal(
+                    (timestamp + "." + body).getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException("HMAC-SHA256 unavailable", ex);
+        }
     }
 
     private static void sleep(long millis) {

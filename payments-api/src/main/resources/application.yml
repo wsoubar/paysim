@@ -82,6 +82,7 @@ paysim:
   idempotency:
     ttl: ${PAYSIM_IDEMPOTENCY_TTL:PT24H}
   psp:
+    webhook-secret: ${PSP_WEBHOOK_SECRET:}
     base-url: ${PSP_BASE_URL:http://localhost:8081}
     connect-timeout: ${PSP_CONNECT_TIMEOUT:PT1S}
     read-timeout: ${PSP_READ_TIMEOUT:PT2S}
