@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# E2E da Fase 2: exercita os cenários mágicos do PSP através da payments-api
+# E2E da Fase 3A: exercita autorização assíncrona, PSP e conciliação
 # com o stack real do Compose (make up) e valida o resultado esperado de cada
 # um. Requer: curl, jq e os serviços no ar (health checks verdes).
 #
@@ -38,7 +38,7 @@ fail() {
 request() {
   local method="$1" url="$2" body="${3:-}"
   shift 3 || true
-  local args=(-sS -X "$method" "$url" -H "Content-Type: application/json" "$@")
+  local args=(-sS --max-time 15 -X "$method" "$url" -H "Content-Type: application/json" "$@")
   if [ -n "$body" ]; then
     args+=(-d "$body")
   fi
@@ -65,11 +65,68 @@ expect_field() {
   [ "$actual" = "$1" ] || fail "esperava $2 = '$1', veio '$actual' ($3)"
 }
 
+expect_unknown_timeout() {
+  local error
+  error=$(field '.last_psp_error')
+  case "$error" in
+    psp_timeout|circuit_open) ;;
+    *) fail "esperava psp_timeout ou circuit_open após tentativa incerta, veio '$error' ($1)" ;;
+  esac
+}
+
+header() {
+  awk -v name="$1" '
+    index(tolower($0), tolower(name) ":") == 1 {
+      sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print
+    }
+  ' "$HEADERS_FILE"
+}
+
+# Em PENDING, last_psp_error distingue um resultado desconhecido da fila.
+poll_payment() {
+  local id="$1" deadline=$(( SECONDS + 30 ))
+  while (( SECONDS < deadline )); do
+    request GET "$API_URL/v1/payments/$id" "" "${auth[@]}"
+    expect_status 200 "consulta do pagamento $id"
+    if [ "$(field '.status')" != "PENDING" ] || [ -n "$(field '.last_psp_error')" ]; then
+      return
+    fi
+    sleep 0.25
+  done
+  fail "timeout após 30s aguardando o worker para pagamento $id"
+}
+
+create_payment_pending() {
+  request POST "$API_URL/v1/payments" "$1" \
+    "${auth[@]}" -H "Idempotency-Key: $2"
+  expect_status 202 "criação assíncrona"
+  expect_field "PENDING" '.status' "criação inicia PENDING"
+  expect_field "$MERCHANT_ID" '.merchant_id' "pagamento do comerciante"
+  PAYMENT_ID=$(field '.id')
+  [ -n "$PAYMENT_ID" ] || fail "criação sem id"
+  [ "$(header Location)" = "/v1/payments/$PAYMENT_ID" ] \
+    || fail "criação sem Location para pagamento $PAYMENT_ID"
+}
+
+reconcile_payment() {
+  local id="$1" deadline=$(( SECONDS + 20 ))
+  while (( SECONDS < deadline )); do
+    request POST "$API_URL/v1/admin/payments/$id/reconcile" "{}" \
+      -H "Authorization: Bearer $ADMIN_KEY"
+    expect_status 200 "conciliação do pagamento $id"
+    case "$(field '.reason')" in
+      circuit_open) sleep 1 ;;
+      *) return ;;
+    esac
+  done
+  fail "circuit breaker continuou aberto durante a conciliação de $id"
+}
+
 step() { echo; echo "== $1"; }
 
 wait_healthy() {
   local url="$1" name="$2" tries=60
-  until curl -fsS "$url" >/dev/null 2>&1; do
+  until curl -fsS --max-time 2 "$url" >/dev/null 2>&1; do
     tries=$((tries - 1))
     [ "$tries" -gt 0 ] || { echo "ERRO: $name não ficou saudável em $url" >&2; exit 1; }
     sleep 2
@@ -81,16 +138,19 @@ payment_body() {
   printf '{"amount_cents":%s,"currency":"BRL","method":"CARD","payment_token":"%s","description":"E2E","metadata":{"order_id":"e2e-1"}}' "$1" "$2"
 }
 
-# Garante que a taxa de falha do simulador volta a zero mesmo se algo falhar.
-reset_failure_rate() {
-  curl -sS -X POST "$PSP_URL/sim/admin/failure-rate" \
+# Restaura o simulador mesmo se uma asserção falhar.
+reset_simulator_faults() {
+  curl -sS --max-time 5 -X POST "$PSP_URL/sim/admin/failure-rate" \
     -H 'Content-Type: application/json' -d '{"error_rate":0.0}' >/dev/null 2>&1 || true
+  curl -sS --max-time 5 -X POST "$PSP_URL/sim/admin/latency" \
+    -H 'Content-Type: application/json' -d '{"latency_ms":0}' >/dev/null 2>&1 || true
 }
-trap 'reset_failure_rate; rm -f "$HEADERS_FILE"' EXIT
+trap 'reset_simulator_faults; rm -f "$HEADERS_FILE"' EXIT
 
 step "Preparação: aguarda serviços e limpa o estado do simulador"
 wait_healthy "$API_URL/actuator/health" "payments-api"
 wait_healthy "$PSP_URL/health" "psp-simulator"
+reset_simulator_faults
 request POST "$PSP_URL/sim/admin/reset" ""
 expect_status 204 "reset do simulador"
 
@@ -104,126 +164,99 @@ MERCHANT_ID=$(field '.id')
 [ -n "$MERCHANT_ID" ] || fail "comerciante sem id"
 auth=(-H "Authorization: Bearer $MERCHANT_KEY")
 
-step "1. Aprovado (amount %100 == 00) -> 201 AUTHORIZED"
-request POST "$API_URL/v1/payments" "$(payment_body 1000 tok_approved)" \
-  "${auth[@]}" -H 'Idempotency-Key: e2e-approved-1'
-expect_status 201 "criação aprovada"
+step "1. Aprovado: 202 PENDING, depois AUTHORIZED"
+create_payment_pending "$(payment_body 1000 tok_approved)" e2e-approved-1
+APPROVED_ID="$PAYMENT_ID"
+APPROVED_BODY="$BODY"
+APPROVED_LOCATION=$(header Location)
+poll_payment "$APPROVED_ID"
 expect_field "AUTHORIZED" '.status' "pagamento aprovado"
-expect_field "$MERCHANT_ID" '.merchant_id' "merchant_id presente"
-APPROVED_ID=$(field '.id')
 [ -n "$(field '.psp_reference')" ] || fail "pagamento aprovado sem psp_reference"
-echo "   pagamento=$APPROVED_ID psp_reference=$(field '.psp_reference')"
 
-step "2. Replay idempotente da criação (mesma chave e corpo)"
-request POST "$API_URL/v1/payments" "$(payment_body 1000 tok_approved)" \
-  "${auth[@]}" -H 'Idempotency-Key: e2e-approved-1'
-expect_status 201 "replay da criação"
-expect_field "$APPROVED_ID" '.id' "replay devolve o mesmo pagamento"
-grep -qi '^Idempotent-Replayed: true' "$HEADERS_FILE" \
-  || fail "replay sem header Idempotent-Replayed: true"
+step "2. Replay devolve a resposta original, mesmo após autorização"
+create_payment_pending "$(payment_body 1000 tok_approved)" e2e-approved-1
+[ "$BODY" = "$APPROVED_BODY" ] || fail "replay mudou o corpo original"
+[ "$(header Location)" = "$APPROVED_LOCATION" ] || fail "replay mudou o Location original"
+[ "$(header Idempotent-Replayed)" = "true" ] || fail "replay sem Idempotent-Replayed: true"
 
-step "3. Captura do pagamento aprovado -> 200 CAPTURED"
-request POST "$API_URL/v1/payments/$APPROVED_ID/capture" "{}" \
-  "${auth[@]}" -H 'Idempotency-Key: e2e-capture-1'
+step "3. Captura do pagamento aprovado"
+request POST "$API_URL/v1/payments/$APPROVED_ID/capture" "{}"   "${auth[@]}" -H 'Idempotency-Key: e2e-capture-1'
 expect_status 200 "captura"
 expect_field "CAPTURED" '.status' "pagamento capturado"
 
-step "4. Recusado (tok_declined_0002) -> 201 DECLINED"
-request POST "$API_URL/v1/payments" "$(payment_body 1005 tok_declined_0002)" \
-  "${auth[@]}" -H 'Idempotency-Key: e2e-declined-1'
-expect_status 201 "criação recusada responde 201"
+step "4. Recusa após a criação assíncrona"
+create_payment_pending "$(payment_body 1005 tok_declined_0002)" e2e-declined-1
+poll_payment "$PAYMENT_ID"
 expect_field "DECLINED" '.status' "pagamento recusado"
 expect_field "insufficient_funds" '.decline_code' "código de recusa"
 
-step "5. Aprovado + cancelamento -> 200 CANCELED"
-request POST "$API_URL/v1/payments" "$(payment_body 2000 tok_approved)" \
-  "${auth[@]}" -H 'Idempotency-Key: e2e-cancel-create-1'
-expect_status 201 "criação para cancelar"
+step "5. Aprovado e cancelado"
+create_payment_pending "$(payment_body 2000 tok_approved)" e2e-cancel-create-1
+CANCEL_ID="$PAYMENT_ID"
+poll_payment "$CANCEL_ID"
 expect_field "AUTHORIZED" '.status' "pagamento para cancelar"
-CANCEL_ID=$(field '.id')
-request POST "$API_URL/v1/payments/$CANCEL_ID/cancel" '{"reason":"cliente desistiu"}' \
-  "${auth[@]}" -H 'Idempotency-Key: e2e-cancel-1'
+request POST "$API_URL/v1/payments/$CANCEL_ID/cancel" '{"reason":"cliente desistiu"}'   "${auth[@]}" -H 'Idempotency-Key: e2e-cancel-1'
 expect_status 200 "cancelamento"
 expect_field "CANCELED" '.status' "pagamento cancelado"
 
-step "6. Intermitente (amount %100 == 52) -> retry até AUTHORIZED"
-request POST "$API_URL/v1/payments" "$(payment_body 1052 tok_e2e_intermittent)" \
-  "${auth[@]}" -H 'Idempotency-Key: e2e-intermittent-1'
-expect_status 201 "criação intermitente"
-expect_field "AUTHORIZED" '.status' "retry após 500s do PSP aprova"
+step "6. PSP intermitente: retry até AUTHORIZED"
+create_payment_pending "$(payment_body 1052 tok_e2e_intermittent)" e2e-intermittent-1
+poll_payment "$PAYMENT_ID"
+expect_field "AUTHORIZED" '.status' "retry após erros HTTP 500"
 
-step "7. Timeout (tok_timeout) -> 201 PENDING; reconcile -> AUTHORIZED"
-request POST "$API_URL/v1/payments" "$(payment_body 1051 tok_timeout)" \
-  "${auth[@]}" -H 'Idempotency-Key: e2e-timeout-1'
-expect_status 201 "criação com timeout responde 201"
-expect_field "PENDING" '.status' "resultado desconhecido mantém PENDING"
-# psp_timeout é o caso comum; circuit_open ocorre se o CB abrir no meio dos
-# retries por timeouts anteriores (o resultado continua desconhecido).
-case "$(field '.last_psp_error')" in
-  psp_timeout|circuit_open) ;;
-  *) fail "esperava last_psp_error psp_timeout/circuit_open, veio '$(field '.last_psp_error')'" ;;
-esac
-TIMEOUT_ID=$(field '.id')
+step "7. Resultado desconhecido de cancelamento: conciliação confirma CANCELED"
+create_payment_pending "$(payment_body 2000 tok_approved)" e2e-cancel-unknown-create
+CANCEL_UNKNOWN_ID="$PAYMENT_ID"
+poll_payment "$CANCEL_UNKNOWN_ID"
+expect_field "AUTHORIZED" '.status' "pagamento para cancelamento com timeout"
+request POST "$PSP_URL/sim/admin/latency" '{"latency_ms":3000}'
+expect_status 200 "latência acima do read timeout padrão (2s)"
+request POST "$API_URL/v1/payments/$CANCEL_UNKNOWN_ID/cancel" '{}'   "${auth[@]}" -H 'Idempotency-Key: e2e-cancel-unknown'
+expect_status 202 "cancelamento com resultado desconhecido"
+expect_field "AUTHORIZED" '.status' "estado local antes da conciliação"
+expect_unknown_timeout "cancelamento"
+request POST "$PSP_URL/sim/admin/latency" '{"latency_ms":0}'
+expect_status 200 "restaura latência"
+reconcile_payment "$CANCEL_UNKNOWN_ID"
+expect_field "true" '.reconciled' "conciliação do cancelamento"
+expect_field "CANCELED" '.payment.status' "cancelamento registrado pelo PSP"
 
-# Os timeouts repetidos contam como falha no circuit breaker: ele pode abrir
-# (50% na janela) e o reconcile imediato recebe circuit_open. A conciliação é
-# uma operação que se repete depois; aqui aguardamos a duração do estado
-# aberto (PT5S por padrão) para a consulta entrar em half-open.
-echo "   aguardando o circuit breaker sair do estado aberto..."
-sleep 6
+step "8. Timeout: autorização PENDING, conciliação confirma AUTHORIZED"
+create_payment_pending "$(payment_body 1051 tok_timeout)" e2e-timeout-1
+TIMEOUT_ID="$PAYMENT_ID"
+poll_payment "$TIMEOUT_ID"
+expect_field "PENDING" '.status' "resultado desconhecido"
+expect_unknown_timeout "autorização"
+reconcile_payment "$TIMEOUT_ID"
+expect_field "true" '.reconciled' "conciliação do timeout"
+expect_field "AUTHORIZED" '.payment.status' "autorização registrada pelo PSP"
 
-request POST "$API_URL/v1/admin/payments/$TIMEOUT_ID/reconcile" "{}" \
-  -H "Authorization: Bearer $ADMIN_KEY"
-expect_status 200 "reconcile do timeout"
-expect_field "true" '.reconciled' "reconcile aplicou o estado do PSP"
-expect_field "AUTHORIZED" '.payment.status' "pagamento conciliado"
+step "9. Timeout perdido: conciliação não encontra registro"
+create_payment_pending "$(payment_body 1000 tok_timeout_lost)" e2e-timeout-lost-1
+LOST_ID="$PAYMENT_ID"
+poll_payment "$LOST_ID"
+expect_field "PENDING" '.status' "resultado desconhecido sem registro"
+expect_unknown_timeout "autorização sem registro"
+reconcile_payment "$LOST_ID"
+expect_field "false" '.reconciled' "PSP sem registro"
+expect_field "psp_not_found" '.reason' "consulta efetivamente alcançou o PSP"
+expect_field "PENDING" '.payment.status' "pagamento permanece PENDING"
 
-step "8. Timeout perdido (tok_timeout_lost) -> PENDING; reconcile não encontra"
-request POST "$API_URL/v1/payments" "$(payment_body 1000 tok_timeout_lost)" \
-  "${auth[@]}" -H 'Idempotency-Key: e2e-timeout-lost-1'
-expect_status 201 "criação com timeout perdido"
-expect_field "PENDING" '.status' "pagamento perdido fica PENDING"
-LOST_ID=$(field '.id')
-
-request POST "$API_URL/v1/admin/payments/$LOST_ID/reconcile" "{}" \
-  -H "Authorization: Bearer $ADMIN_KEY"
-expect_status 200 "reconcile do timeout perdido"
-expect_field "false" '.reconciled' "PSP não tem registro: reconciled=false"
-expect_field "PENDING" '.payment.status' "pagamento continua PENDING"
-
-step "9. PSP fora (failure-rate 1.0) -> circuit breaker abre e falha rápido"
+step "10. PSP fora: circuit breaker interrompe chamadas ao PSP"
 request POST "$PSP_URL/sim/admin/failure-rate" '{"error_rate":1.0}'
 expect_status 200 "liga failure-rate"
-
-CB_FAILED=""
+CB_FAILED_ID=""
 for i in 1 2 3 4; do
-  request POST "$API_URL/v1/payments" "$(payment_body 3000 tok_approved)" \
-    "${auth[@]}" -H "Idempotency-Key: e2e-cb-$i"
-  expect_status 201 "tentativa $i com PSP em falha responde 201"
-  if [ "$(field '.status')" = "FAILED" ]; then
-    case "$(field '.last_psp_error')" in
-      psp_unavailable|circuit_open) CB_FAILED="$i"; break ;;
-    esac
+  create_payment_pending "$(payment_body 3000 tok_approved)" "e2e-cb-$i"
+  poll_payment "$PAYMENT_ID"
+  if [ "$(field '.status')" = "FAILED" ] && [ "$(field '.last_psp_error')" = "circuit_open" ]; then
+    CB_FAILED_ID="$PAYMENT_ID"
+    break
   fi
 done
-[ -n "$CB_FAILED" ] \
-  || fail "circuit breaker não abriu após tentativas com PSP em falha"
+[ -n "$CB_FAILED_ID" ] || fail "circuit breaker não bloqueou uma autorização"
+request GET "$PSP_URL/sim/admin/requests?reference=$CB_FAILED_ID" ""
+expect_status 200 "registro do simulador para o pagamento bloqueado"
+expect_field "0" 'length' "nenhuma requisição ao PSP com o circuito aberto"
 
-START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
-request POST "$API_URL/v1/payments" "$(payment_body 3000 tok_approved)" \
-  "${auth[@]}" -H 'Idempotency-Key: e2e-cb-fast'
-END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
-expect_status 201 "com CB aberto a API responde 201 com FAILED"
-expect_field "FAILED" '.status' "CB aberto conclui FAILED"
-case "$(field '.last_psp_error')" in
-  psp_unavailable|circuit_open) ;;
-  *) fail "esperava last_psp_error psp_unavailable/circuit_open, veio '$(field '.last_psp_error')'" ;;
-esac
-ELAPSED_MS=$((END_MS - START_MS))
-echo "   circuit breaker abriu na tentativa $CB_FAILED; resposta com CB aberto levou ${ELAPSED_MS}ms"
-[ "$ELAPSED_MS" -lt 2000 ] \
-  || fail "com CB aberto a resposta deveria ser rápida (<2000ms), levou ${ELAPSED_MS}ms"
-
-reset_failure_rate
-
-step "E2E OK: todos os cenários da Fase 2 passaram"
+step "E2E OK: todos os 10 cenários da Fase 3A passaram"

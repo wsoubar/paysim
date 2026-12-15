@@ -16,17 +16,19 @@ free**. O primeiro modelo utilizado foi o **DeepSeek V4.1 Flash Free**.
 - **Fase 0 — Fundação:** concluída.
 - **Fase 1 — Núcleo síncrono:** concluída (merchants, autenticação por API key,
   pagamentos, máquina de estados, histórico e idempotência).
-- **Fase 2 em diante:** não iniciada.
+- **Fase 2 — Integração síncrona com PSP:** concluída.
+- **Fase 3A — Processamento assíncrono e outbox:** em andamento.
 
-Não há integração real com PSP, broker, webhooks ou ledger. Nenhum dado de
-cartão real é aceito: apenas tokens simulados `tok_...`.
+A API conversa com o simulador de PSP e usa Redpanda local para mensageria.
+Webhooks e ledger ainda estão no plano. A API aceita apenas tokens simulados
+`tok_...`.
 
 ## Documentação
 
 - [`AGENTS.md`](AGENTS.md): visão geral, convenções e comandos.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): arquitetura e fronteiras.
 - [`docs/DOMAIN.md`](docs/DOMAIN.md): domínio e máquina de estados.
-- [`docs/API.md`](docs/API.md): contrato HTTP da Fase 1.
+- [`docs/API.md`](docs/API.md): contrato HTTP atual.
 - [`docs/api-examples.http`](docs/api-examples.http): exemplos executáveis.
 - [`docs/SIMULATOR.md`](docs/SIMULATOR.md): cenários do simulador.
 - [`docs/PHASES.md`](docs/PHASES.md): fases e critérios de aceite.
@@ -45,7 +47,7 @@ A chave administrativa local vem de `PAYSIM_ADMIN_API_KEY` no `.env`
 (padrão de estudo: `dev-admin-key-change-me`). Swagger UI:
 <http://localhost:8080/swagger-ui.html>.
 
-## Fluxo rápido da Fase 1
+## Fluxo rápido
 
 ```bash
 # 1. Cria um comerciante (protegido pela chave de admin)
@@ -57,7 +59,7 @@ curl -sS -X POST http://localhost:8080/v1/admin/merchants \
 # Copie o api_key da resposta e exporte:
 export MERCHANT_KEY="sk_sim_..."
 
-# 2. Cria um pagamento PENDING
+# 2. Aceita pagamento para autorização assíncrona (202; estado inicial PENDING)
 curl -sS -X POST http://localhost:8080/v1/payments \
   -H "Authorization: Bearer $MERCHANT_KEY" \
   -H "Idempotency-Key: demo-key-1" \
@@ -74,13 +76,11 @@ curl -sS -X POST http://localhost:8080/v1/payments \
 # 3. Repetir com a mesma chave devolve a mesma resposta
 #    (header Idempotent-Replayed: true) e não duplica o pagamento.
 
-# 4. Consultar e listar
+# 4. Copie o id da resposta para PAYMENT_ID e consulte enquanto estiver PENDING
 curl -sS http://localhost:8080/v1/payments/$PAYMENT_ID \
   -H "Authorization: Bearer $MERCHANT_KEY"
+
+# 5. Listar pagamentos
 curl -sS "http://localhost:8080/v1/payments?page=0&size=20" \
   -H "Authorization: Bearer $MERCHANT_KEY"
 ```
-
-O endpoint `POST /v1/admin/payments/{id}/transitions` existe apenas para
-simular transições na Fase 1 e será removido quando o PSP passar a decidir os
-estados.

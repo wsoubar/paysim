@@ -1,4 +1,4 @@
-# Contrato HTTP — Fase 2
+# Contrato HTTP — Fase 3A
 
 Base local: `http://localhost:8080`. Swagger UI em `/swagger-ui.html` e
 documento OpenAPI em `/v3/api-docs`.
@@ -80,18 +80,19 @@ Erros: `400 validation_error`, `401 unauthorized`.
 
 ### POST /v1/payments
 
-Cria um pagamento para o comerciante autenticado e o **autoriza no PSP de
-forma síncrona**. O pagamento nasce `PENDING` (reserva idempotente commitada
-antes da chamada), a chamada ao PSP acontece fora de transação de banco e o
-resultado é aplicado em seguida. A criação responde sempre `201` com o estado
-no corpo:
+Aceita um pagamento para autorização assíncrona. A API grava o pagamento como
+`PENDING`, registra o comando no outbox e responde `202 Accepted` com
+`Location: /v1/payments/{id}`. O relay publica o comando e o worker chama o
+PSP. Consulte `Location` com prazo definido. Se o pagamento continuar em
+`PENDING` com `last_psp_error`, use a conciliação administrativa.
 
-| Resultado no PSP | `status` no corpo |
+| Resultado no PSP | `status` na consulta |
 | --- | --- |
-| Aprovado | `AUTHORIZED` (com `psp_reference`) |
-| Recusado | `DECLINED` (com `decline_code`) |
-| PSP comprovadamente não processou (4xx definitivo, connection refused, connect timeout, CB aberto sem tentativa indeterminada) | `FAILED` (com `last_psp_error`) |
-| Resultado desconhecido (read timeout/5xx após retries, resposta inválida) | `PENDING` (com `last_psp_error`), aguardando conciliação |
+| Autorização ainda não processada | `PENDING` |
+| PSP confirma aprovação | `AUTHORIZED` (com `psp_reference`) |
+| PSP confirma recusa | `DECLINED` (com `decline_code`) |
+| Rejeição definitiva ou indisponibilidade comprovada antes do envio | `FAILED` (com `last_psp_error`) |
+| Resultado desconhecido (por exemplo, timeout após envio) | `PENDING` com `last_psp_error`, sujeito a conciliação administrativa |
 
 Headers:
 
@@ -126,7 +127,7 @@ Regras:
 - `description` até 255 caracteres.
 - `metadata` até 50 chaves.
 
-Resposta `201`:
+Resposta `202` (aceita; o estado inicial é `PENDING`):
 
 ```json
 {
@@ -137,8 +138,8 @@ Resposta `201`:
   "method": "CARD",
   "payment_token": "tok_sim_abc123",
   "description": "Pedido 1234",
-  "status": "AUTHORIZED",
-  "psp_reference": "psp_...",
+  "status": "PENDING",
+  "psp_reference": null,
   "decline_code": null,
   "last_psp_error": null,
   "metadata": {
@@ -154,6 +155,12 @@ Replay devolve o mesmo corpo e status, com:
 ```http
 Idempotent-Replayed: true
 ```
+
+Pagamentos criados antes da autorização assíncrona preservam o replay original
+`201`. Quando o replay atual é `202`, também inclui `Location`. Um timeout ou
+erro após o PSP receber o comando pode deixar o resultado desconhecido; não
+repita a autorização manualmente. Consulte o pagamento e use a conciliação
+administrativa para buscar o estado no PSP.
 
 Erros: `400`, `401`, `409 idempotency_in_progress`,
 `422 idempotency_conflict`.
@@ -199,6 +206,17 @@ Retorna um pagamento do comerciante autenticado.
 - `200` com o mesmo formato da criação.
 - `404 payment_not_found` se não existir **ou** pertencer a outro comerciante.
 
+Use o recurso indicado por `Location` para acompanhar a autorização com
+consultas periódicas e um prazo máximo.
+
+### POST /v1/admin/payments/{id}/reconcile
+
+Consulta o PSP para resolver um resultado potencialmente desconhecido. Exige a
+chave de admin. Não inicia uma nova autorização. Retorna `200` com o estado
+observado e `reconciled` indicando se houve mudança local; se o PSP ainda não
+consegue determinar o resultado, o pagamento permanece no estado atual e
+`reconciled` é `false`.
+
 ### GET /v1/payments
 
 Lista pagamentos do comerciante autenticado, mais recentes primeiro.
@@ -240,32 +258,6 @@ Resposta `200`:
 }
 ```
 
-### POST /v1/admin/payments/{id}/transitions
-
-> **Simulação temporária da Fase 1.** Não é exposto ao comerciante. Será
-> removido na Fase 2, quando o `psp-simulator` decidir os estados.
-
-Headers:
-
-```http
-Authorization: Bearer <admin-key>
-```
-
-Requisição:
-
-```json
-{
-  "status": "AUTHORIZED",
-  "reason": "simulated approval"
-}
-```
-
-Resposta `200` com o pagamento atualizado.
-
-- `400 invalid_status` para estado desconhecido.
-- `404 payment_not_found`.
-- `409 invalid_transition` para transição proibida; o estado não muda.
-
 ## Máquina de estados
 
 ```text
@@ -274,8 +266,8 @@ AUTHORIZED -> CAPTURED | CANCELED
 CAPTURED   -> SETTLED | REFUNDED
 ```
 
-`SETTLED`, `DECLINED`, `FAILED`, `REFUNDED` e `CANCELED` são terminais na Fase
-1. Cada mudança efetiva gera uma linha em `payment_status_history`.
+`SETTLED`, `DECLINED`, `FAILED`, `REFUNDED` e `CANCELED` são terminais no
+fluxo atual. Cada mudança efetiva gera uma linha em `payment_status_history`.
 
 ## Formato de erro
 
@@ -318,9 +310,11 @@ Códigos estáveis:
 | `invalid_idempotency_key` | 400 | Formato/tamanho inválido |
 | `malformed_json` | 400 | JSON inválido ou valor não suportado |
 | `invalid_pagination` | 400 | `page`/`size` fora dos limites |
-| `invalid_status` | 400 | Estado de destino desconhecido |
 | `payment_not_found` | 404 | Pagamento inexistente ou de outro comerciante |
 | `invalid_transition` | 409 | Transição proibida pela máquina |
 | `concurrent_modification` | 409 | Conflito de lock otimista |
+| `idempotency_in_progress` | 409 | Outra requisição com a mesma chave segue em andamento |
 | `idempotency_conflict` | 422 | Mesma chave com corpo diferente |
+| `psp_rejected` | 422 | PSP rejeitou captura ou cancelamento |
+| `psp_unavailable` | 503 | Indisponibilidade comprovada ao capturar ou cancelar |
 | `internal_error` | 500 | Falha inesperada, sem detalhes sensíveis |

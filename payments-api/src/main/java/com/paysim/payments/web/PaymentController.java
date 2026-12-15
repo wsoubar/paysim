@@ -76,7 +76,8 @@ public class PaymentController {
             headers = @io.swagger.v3.oas.annotations.headers.Header(name = "Location",
                     description = "Caminho para consultar o pagamento"),
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
-                    schema = @Schema(implementation = PaymentResponse.class)))
+                    schema = @Schema(implementation = PaymentResponse.class,
+                            description = "Na aceitação inicial, status é PENDING.")))
     @ApiResponse(responseCode = "201", description = "Replay de pagamento criado antes da autorização assíncrona",
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                     schema = @Schema(implementation = PaymentResponse.class)))

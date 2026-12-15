@@ -15,7 +15,7 @@ Content-Type: application/json
 @merchantKey = sk_sim_substituaPelaChaveCriada
 @idempotencyKey = 550e8400-e29b-41d4-a716-446655440000
 
-### 2. Criar pagamento PENDING
+### 2. Aceitar pagamento para autorização assíncrona (202 + Location)
 POST {{baseUrl}}/v1/payments
 Authorization: Bearer {{merchantKey}}
 Idempotency-Key: {{idempotencyKey}}
@@ -73,6 +73,8 @@ Content-Type: application/json
 GET {{baseUrl}}/v1/payments/{{paymentId}}
 Authorization: Bearer {{merchantKey}}
 
+### Repita a consulta enquanto status for PENDING (polling do Location).
+
 ### 6. Listar pagamentos (paginado)
 GET {{baseUrl}}/v1/payments?page=0&size=20
 Authorization: Bearer {{merchantKey}}
@@ -100,7 +102,7 @@ Content-Type: application/json
   "reason": "customer requested"
 }
 
-### 11. Conciliar pagamento com resultado desconhecido (admin)
+### 11. Conciliar resultado potencialmente desconhecido (admin; não reautoriza)
 POST {{baseUrl}}/v1/admin/payments/{{paymentId}}/reconcile
 Authorization: Bearer {{adminKey}}
 Content-Type: application/json
