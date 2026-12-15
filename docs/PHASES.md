@@ -4,18 +4,36 @@ O projeto avança **uma fase por vez**. Nenhuma fase começa antes de todos os
 critérios de aceite da fase anterior estarem cumpridos, testados e
 documentados. Funcionalidades de fases futuras não devem ser antecipadas.
 
-Legenda: ✅ concluída · 🚧 em andamento · ⬜ não iniciada
+Legenda: ✅ concluída · ⏸ pausada · ⬜ não iniciada
 
 | Fase | Tema | Status |
 | --- | --- | --- |
 | 0 | Fundação | ✅ |
 | 1 | Núcleo síncrono | ✅ |
 | 2 | Simulador de PSP + resiliência | ✅ |
-| 3 | Eventos, outbox e webhooks | 🚧 (3A concluída; 3B pendente) |
+| 3 | Eventos, outbox e webhooks | ⏸ (3A concluída; 3B pausada) |
 | 4 | Ledger, refunds e conciliação | ⬜ |
 | 5 | PIX e boleto | ⬜ |
 | 6 | Observabilidade e carga | ⬜ |
 | 7 | Endurecimento | ⬜ |
+
+## Fechamento do MVP
+
+O MVP fica no commit `2e8950f`, com as fases 0, 1, 2 e 3A concluídas.
+A demonstração cobre cadastro de comerciante, autorização simulada
+assíncrona, replay idempotente, consulta e captura. As evidências de testes,
+E2E e recuperação do broker estão no [registro da 3A](fases/FASE-3A-ANDAMENTO.md).
+
+As fases restantes ficam sem data de execução. Os critérios de aceite
+abaixo continuam como referência para a retomada.
+
+| Fase | Quando retomar e o que fechar |
+| --- | --- |
+| 3B | Quando houver um consumidor que precise de notificações. Resolver a corrida entre captura e webhook de cancelamento, validar assinatura, deduplicação e retentativas no E2E integrado e consolidar contrato e ADR. Veja o [checkpoint local](fases/FASE-3B-ANDAMENTO.md). |
+| 4 | Quando o estudo precisar demonstrar escrituração de dupla entrada, estornos e conciliação financeira. |
+| 5 | Quando houver um cenário de demonstração para PIX ou boleto. |
+| 6 | Quando houver uma pergunta de desempenho ou operação que precise de métricas, rastreamento ou testes de carga. |
+| 7 | Quando houver um ambiente compartilhado ou uma necessidade concreta de endurecimento. |
 
 ---
 
@@ -159,9 +177,9 @@ Eventos/outbox, webhooks, ledger, refunds, PIX/boleto, observabilidade completa.
   `make chaos` com Redpanda real, lote padrão de seis pagamentos convergindo
   para `AUTHORIZED`, nenhuma chamada ao PSP durante a pausa e uma autorização
   efetiva por pagamento.
-- **Fase 3B — webhooks de entrada e saída:** pendente. A Fase 3 como um todo
-  permanece em andamento e seus critérios gerais de aceite ainda não foram
-  todos cumpridos.
+- **Fase 3B — webhooks de entrada e saída:** pausada com alterações locais.
+  O [checkpoint da 3B](fases/FASE-3B-ANDAMENTO.md) registra a implementação
+  parcial e as validações pendentes para o aceite da Fase 3.
 
 `make chaos` requer Docker/Compose, `curl`, `jq` e API/PSP saudáveis. Cria
 comerciante e pagamentos novos, sem resetar banco, simulador ou volumes;

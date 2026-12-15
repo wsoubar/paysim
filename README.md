@@ -13,13 +13,18 @@ free**. O primeiro modelo utilizado foi o **DeepSeek V4.1 Flash Free**.
 
 ## Estado atual
 
+**MVP de pagamentos simulados fechado na Fase 3A.** A referência de execução
+é o commit `2e8950f`. O fluxo rápido abaixo demonstra criação, replay
+idempotente, autorização assíncrona e captura. O desenvolvimento está
+pausado; os critérios de retomada estão no [planejamento](docs/PHASES.md).
+
 - **Fase 0 — Fundação:** concluída.
 - **Fase 1 — Núcleo síncrono:** concluída (merchants, autenticação por API key,
   pagamentos, máquina de estados, histórico e idempotência).
 - **Fase 2 — Integração síncrona com PSP:** concluída.
-- **Fase 3 — Eventos, outbox e webhooks:** em andamento.
+- **Fase 3 — Eventos, outbox e webhooks:** parcialmente entregue.
   - **3A — Processamento assíncrono, outbox e recuperação do broker:** concluída.
-  - **3B — Webhooks:** pendente.
+  - **3B — Webhooks:** implementação local parcial, pausada.
 
 A API conversa com o simulador de PSP e usa Redpanda local para mensageria.
 O comando `make chaos` pausa e restaura o Redpanda e verifica que um lote novo
@@ -48,7 +53,7 @@ Webhooks e ledger ainda estão no plano. A API aceita apenas tokens simulados
 
 ```bash
 cp .env.example .env
-make up     # sobe postgres, payments-api e psp-simulator
+make up     # sobe PostgreSQL, Redpanda, payments-api e psp-simulator
 make test   # testes dos dois projetos (requer Docker)
 make down
 ```
@@ -90,7 +95,12 @@ curl -sS -X POST http://localhost:8080/v1/payments \
 curl -sS http://localhost:8080/v1/payments/$PAYMENT_ID \
   -H "Authorization: Bearer $MERCHANT_KEY"
 
-# 5. Listar pagamentos
+# 5. Ao chegar a AUTHORIZED, solicite a captura (resultado esperado CAPTURED)
+curl -sS -X POST http://localhost:8080/v1/payments/$PAYMENT_ID/capture \
+  -H "Authorization: Bearer $MERCHANT_KEY" \
+  -H "Idempotency-Key: demo-capture-1"
+
+# 6. Listar pagamentos
 curl -sS "http://localhost:8080/v1/payments?page=0&size=20" \
   -H "Authorization: Bearer $MERCHANT_KEY"
 ```
